@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, fmt, LiveCtx, lidarState, NavCtx, Status, Toast, ToastCtx, useLiveConnection } from "./api";
-import { Analytics, DatasetManager, Detection, DigitalTwin, Hardware, History, MachineLearning, Overview, Settings, Tracking } from "./views/Views";
+import { api, AudioCtx, fmt, LEVEL_NAME, LiveCtx, lidarState, NavCtx, Status, Toast, ToastCtx, useLiveConnection } from "./api";
+import { Analytics, DatasetManager, Detection, DigitalTwin, Hardware, History, MachineLearning, ModeBar, Overview, Settings, Tracking } from "./views/Views";
 import { useAlertSound } from "./alerts";
 import LiveScan from "./views/LiveScan";
 import VehicleView from "./views/VehicleView";
+import Calibration from "./views/Calibration";
 
 const I = (d: string) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
@@ -25,6 +26,7 @@ const NAV = [
   ]},
   { group: "System", items: [
     { id: "hardware", label: "Hardware", icon: I("M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3M6 6h12v12H6z") },
+    { id: "calibration", label: "Calibration", icon: I("M3 12h4l2-7 3 14 2.5-7H21M3 20h18") },
     { id: "settings", label: "Settings", icon: I("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.8-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.8 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.6 1z") },
   ]},
 ];
@@ -147,16 +149,18 @@ export default function App() {
   }, []);
   const winApi = (fn: string) => (window as any).pywebview?.api?.[fn]?.();
   const prefs = live.status?.alert_prefs;
-  useAlertSound(live.alert, !!prefs?.sound, prefs?.volume ?? 0.3);
+  const audio = useAlertSound(live.alert, !!prefs?.sound, prefs?.volume ?? 0.3, prefs?.beep_ms ?? 90);
   const glow = prefs?.light === false ? 0 : live.alert.S;
   const s = live.status;
   const page = ALL.find((n) => n.id === view) ?? ALL[0];
   const V = { overview: Overview, vehicle: VehicleView, live: LiveScan, detection: Detection, tracking: Tracking, analytics: Analytics,
-    history: History, dataset: DatasetManager, twin: DigitalTwin, ml: MachineLearning, hardware: Hardware, settings: Settings }[page.id]!;
+    history: History, dataset: DatasetManager, twin: DigitalTwin, ml: MachineLearning, hardware: Hardware,
+    calibration: Calibration, settings: Settings }[page.id]!;
 
   return (
     <LiveCtx.Provider value={live}>
       <NavCtx.Provider value={setView}>
+      <AudioCtx.Provider value={audio}>
       <ToastCtx.Provider value={toast}>
         {!booted && <Boot onDone={done} />}
         <div className={`desk ${isApp ? "app" : ""}`}>
@@ -170,9 +174,11 @@ export default function App() {
               <div className="brand"><Logo /><span className="brand-name"><small>PROJECT</small>B.A.N.T.A.Y.</span></div>
               <div className="title">{page.label}</div>
               <div className="row">
+                <ModeBar status={s} />
                 <span className={`lamp ${live.alert.S ? `l${live.alert.S}` : ""}`} role="status"
-                  title={live.alert.S ? `Heads up: ${live.alert.reasons.join(", ")}` : "All clear"}
-                  aria-label={live.alert.S === 2 ? "Warning: something is very close" : live.alert.S === 1 ? "Caution: something is near" : "All clear"} />
+                  title={live.alert.S ? `${LEVEL_NAME[live.alert.S]}: ${live.alert.reasons.join(", ")}` : "All clear"}
+                  aria-label={live.alert.S ? `${LEVEL_NAME[live.alert.S]}: ${live.alert.reasons.join(", ") || "obstacle nearby"}` : "All clear"} />
+                {live.alert.S > 0 && <span className="chip" style={{ fontWeight: 700 }}>{LEVEL_NAME[live.alert.S]}</span>}
                 {s?.source === "replay" && <span className="chip accent">REPLAY · recorded data</span>}
                 {s?.recording && <span className="chip accent"><span className="dot bad pulse" /> REC</span>}
                 <span className="chip"><span className={`dot ${st.cls} ${st.cls === "ok" ? "pulse" : ""}`} /> {st.label}</span>
@@ -224,6 +230,7 @@ export default function App() {
           ))}
         </div>
       </ToastCtx.Provider>
+      </AudioCtx.Provider>
       </NavCtx.Provider>
     </LiveCtx.Provider>
   );

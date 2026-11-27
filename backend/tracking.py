@@ -74,8 +74,10 @@ class Tracker:
             tr.predict(dt)
         matched_c = set()
         if self.tracks and clusters:
-            cost = np.array([[np.hypot(tr.x[0] - c["cx"], tr.x[1] - c["cy"]) for c in clusters]
-                             for tr in self.tracks])
+            # vectorized distance matrix (same values as the per-pair loop it replaces, less CPU per scan)
+            tp = np.array([(tr.x[0], tr.x[1]) for tr in self.tracks], float)
+            cp = np.array([(c["cx"], c["cy"]) for c in clusters], float)
+            cost = np.hypot(tp[:, None, 0] - cp[None, :, 0], tp[:, None, 1] - cp[None, :, 1])
             # a young track has no velocity estimate yet: allow the distance a road vehicle can cover in one
             # scan (at 6 Hz a 14 m/s car moves ~2.3 m), otherwise fast traffic is never tracked
             young = max(cfg["track_gate_m"], cfg["track_max_speed_mps"] * dt)

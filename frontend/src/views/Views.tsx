@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, fmt, lidarState, METHOD_LABEL, MLMeta, POS_NAME, RF, setSource, Track, TFLSensor, useLive, useToast } from "../api";
+import { api, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, fmt, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, OPT_PROFILES, POS_NAME, RF, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
 import type { ViewProps } from "../App";
 import Iso3D, { Beam, Prim, roundedRect } from "../Iso3D";
 import { tfLuna } from "../sensors3d";
@@ -17,8 +17,39 @@ const TAGLINE: Record<string, string> = {
   "Machine Learning": "turning your examples into a classifier",
   Vehicle: "what's around your ride, on every side",
   Hardware: "the sensors, and how they're connected",
+  Calibration: "measure it, don't guess it",
   Settings: "make it fit your roadside",
 };
+
+/** Traffic Mode and Optimization Mode, reachable from the title bar on every page.
+ * Both are plain settings changes: acquisition, detection and alerts keep running while they are switched. */
+export function ModeBar({ status }: { status: Status | null }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const o = status?.optimization;
+  const patch = async (p: Config) => {
+    setBusy(true);
+    try { await api("/api/config", { method: "PATCH", json: p }); }
+    catch (e) { toast({ title: "Could not change mode", body: (e as Error).message, kind: "bad" }); }
+    finally { setBusy(false); }
+  };
+  if (!status) return null;
+  return (
+    <>
+      <button className={`btn sm ${status.traffic_mode ? "primary" : ""}`} disabled={busy}
+        title="Stop-and-go traffic: repeats of stable WARNING/DANGER beeps are held back. CRITICAL is never held, and no measurement changes."
+        onClick={() => patch({ traffic_mode: !status.traffic_mode })}>
+        Traffic{status.traffic_mode ? " ON" : ""}
+      </button>
+      <label className="row" style={{ gap: 4 }} title={o?.note}>
+        <select value={String(o?.profile ?? "auto")} disabled={busy} style={{ padding: "3px 6px", fontSize: 12 }}
+          onChange={(e) => patch({ opt_profile: e.target.value })}>
+          {OPT_PROFILES.map((p) => <option key={p} value={p}>{p === "auto" ? "Auto optimize" : p[0].toUpperCase() + p.slice(1)}</option>)}
+        </select>
+      </label>
+    </>
+  );
+}
 export function Header({ title, sub, children }: { title: string; sub?: string; children?: React.ReactNode }) {
   return (
     <div className="page-h">
@@ -45,6 +76,7 @@ function useFetch<T>(path: string | null, deps: unknown[] = []) {
   return { data, err, reload };
 }
 const Cat = ({ c }: { c: string }) => <span><span className="cat" style={{ background: CAT_COLOR[c] ?? "#888" }} />{c}</span>;
+export const ago = (t: number | null | undefined) => (t == null ? "never" : `${Math.max(0, Date.now() / 1000 - t).toFixed(1)} s ago`);
 const healthBits = ["Sensor", "Encoder", "Wireless power", "Laser feedback (PD)", "Laser drive (LD)", "Data"];
 
 /** 3D model of the real sensors (metres): three upright TF-Luna modules around the YDLIDAR T-mini Plus.
@@ -93,8 +125,9 @@ export function Overview({ go }: ViewProps) {
         <Stat k="Objects seen" tone="blue" v={s?.counts.objects ?? 0} s="since the app opened" />
         <Stat k="Recognised" tone="green" v={s?.counts.classified ?? 0} s={s?.ml.active && s.ml.available ? "by the Random Forest" : s?.nn?.active && s.nn.available ? "by the neural network" : "by shape rules"} />
         <Stat k="Not sure yet" tone="purple" v={s?.counts.unknown ?? 0} s="better safe than wrong" />
-        <Stat k="Right now" dot={alert.S === 2 ? "bad" : alert.S === 1 ? "warn" : "ok"}
-          v={alert.S === 2 ? "Very close" : alert.S === 1 ? "Something near" : "All clear"} s={alert.reasons[0] ?? "nothing inside the warning zones"} />
+        <Stat k="Right now" dot={alert.S >= 2 ? "bad" : alert.S === 1 ? "warn" : "ok"}
+          v={LEVEL_NAME[alert.S] ?? "SAFE"}
+          s={alert.reasons[0] ?? (s?.traffic_mode ? "nothing inside the alert zones · Traffic Mode on" : "nothing inside the alert zones")} />
       </div>
       <div className="grid" style={{ gridTemplateColumns: "minmax(320px, 1.25fr) 1fr", marginBottom: 14 }}>
         <div className="card" style={{ padding: 0, overflow: "hidden", height: 400 }}>
@@ -266,6 +299,45 @@ export function Analytics() {
 // ============================================================== HISTORY
 type DetRow = { id: number; ts: number; track_id: number; category: string; method: string; confidence: number | null; model_version: string;
   distance: number; angle: number; speed: number | null; length: number; n_points: number; risk: string };
+type AlertRow = { id: number; ts: number; level: number; label: string; side: string | null;
+  nearest_m: number | null; sensor: string | null; traffic_mode: number; reasons: string[] };
+
+/** Alert history: one row per change of the overall level, with the side and sensor that measured it. */
+export function AlertHistory() {
+  const [hours, setHours] = useState("24");
+  const [min, setMin] = useState("1");
+  const q = new URLSearchParams({ ...(hours ? { since: String(Date.now() / 1000 - Number(hours) * 3600) } : {}),
+    min_level: min, limit: "100" });
+  const { data } = useFetch<{ total: number; rows: AlertRow[] }>(`/api/alerts?${q}`, [q.toString()]);
+  return (
+    <div className="card" style={{ marginTop: 14 }}>
+      <div className="spread"><h3>Alert history</h3>
+        <a className="btn sm" href={`/api/alerts.csv?min_level=${min}`}>Export CSV</a></div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <label className="field">Period<select value={hours} onChange={(e) => setHours(e.target.value)}>
+          <option value="1">Last hour</option><option value="24">Last 24 h</option><option value="168">Last 7 days</option><option value="">All</option></select></label>
+        <label className="field">At least<select value={min} onChange={(e) => setMin(e.target.value)}>
+          {[0, 1, 2, 3].map((l) => <option key={l} value={l}>{LEVEL_NAME[l]}</option>)}</select></label>
+        <span className="muted" style={{ alignSelf: "end", fontSize: 12 }}>{data?.total ?? 0} changes recorded</span>
+      </div>
+      {!data?.rows.length ? <div className="empty"><b>No alerts in this period</b><span>Levels are recorded whenever the overall level changes.</span></div> : (
+        <table className="t">
+          <thead><tr><th>Time</th><th>Level</th><th>Side</th><th>Distance</th><th>Measured by</th><th>Traffic Mode</th><th>Reasons</th></tr></thead>
+          <tbody>{data.rows.map((r) => (
+            <tr key={r.id}><td>{fmt.time(r.ts)}</td>
+              <td><span className="chip" style={{ color: LEVEL_COLOR[r.level], borderColor: LEVEL_COLOR[r.level] }}>{r.label || LEVEL_NAME[r.level]}</span></td>
+              <td>{r.side ?? "—"}</td><td className="mono">{r.nearest_m != null ? `${r.nearest_m.toFixed(2)} m` : "—"}</td>
+              <td>{r.sensor ?? "—"}</td><td>{r.traffic_mode ? "on" : "off"}</td>
+              <td className="faint" style={{ fontSize: 11.5 }}>{r.reasons.join(" · ") || "—"}</td></tr>))}</tbody>
+        </table>
+      )}
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>
+        Levels here are the measured ones. Traffic Mode only changes whether a repeat beep was played, never the level.
+      </div>
+    </div>
+  );
+}
+
 export function History() {
   const [f, setF] = useState({ hours: "24", category: "", method: "", track: "" });
   const [page, setPage] = useState(0);
@@ -313,6 +385,7 @@ export function History() {
           </>
         )}
       </div>
+      <AlertHistory />
     </>
   );
 }
@@ -549,8 +622,17 @@ export function Hardware() {
   const recs = useFetch<{ name: string; bytes: number; modified: number }[]>("/api/recordings", [s?.recording]);
   useEffect(() => { api<Config>("/api/config").then(setCfg); }, []);
   const patch = async (p: Config) => { try { setCfg(await api<Config>("/api/config", { method: "PATCH", json: p })); } catch (e) { toast({ title: "Setting rejected", body: (e as Error).message, kind: "bad" }); } };
+  /** POST an action endpoint, then refresh the local config copy so the buttons match the real state. */
+  const act = async (path: string, title: string, body?: string) => {
+    try {
+      await api(path, { method: "POST", json: {} });
+      setCfg(await api<Config>("/api/config"));
+      toast({ title, body, kind: "ok" });
+    } catch (e) { toast({ title: "That didn't work", body: (e as Error).message, kind: "bad" }); }
+  };
   const l = s?.lidar;
   const st = lidarState(s);
+  const pico = s?.rangefinders;
   return (
     <>
       <Header title="Hardware" sub="The 360° LiDAR plugs in over USB. The three single-beam LiDARs connect through the Raspberry Pi Pico W." />
@@ -568,12 +650,22 @@ export function Hardware() {
             <span>Packets ok / rejected</span><span>{l?.packets_ok ?? 0} / {l?.packets_bad ?? 0}</span>
             <span>Revolutions</span><span>{l?.scans ?? 0}</span>
           </div>
+          <div className="kv" style={{ marginTop: 2 }}>
+            <span>Last scan received</span><span>{l?.last_scan_t ? `${fmt.time(l.last_scan_t)} · ${ago(l.last_scan_t)}` : "never"}</span>
+          </div>
           <div className="row" style={{ marginTop: 14 }}>
             <label className="field">Serial port<select value={String(cfg?.port ?? "auto")} onChange={(e) => patch({ port: e.target.value })}>
               <option value="auto">Auto-detect</option>{s?.ports.map((p) => <option key={p.device} value={p.device}>{p.device} · {p.description}</option>)}</select></label>
             <label className="field">Baud<input type="number" value={Number(cfg?.baud ?? 230400)} onChange={(e) => patch({ baud: Number(e.target.value) })} style={{ width: 100 }} /></label>
-            <button className="btn" style={{ alignSelf: "end" }} onClick={() => api("/api/lidar/reconnect", { method: "POST" })}>Reconnect</button>
+            {cfg?.lidar_enabled === false
+              ? <button className="btn primary" style={{ alignSelf: "end" }} onClick={() => act("/api/lidar/connect", "LiDAR connecting")}>Connect</button>
+              : <button className="btn" style={{ alignSelf: "end" }} onClick={() => act("/api/lidar/disconnect", "LiDAR disconnected", "The serial port was released. The app keeps running.")}>Disconnect</button>}
+            <button className="btn" style={{ alignSelf: "end" }} disabled={cfg?.lidar_enabled === false}
+              onClick={() => act("/api/lidar/reconnect", "Reconnecting the LiDAR")}>Reconnect</button>
           </div>
+          {cfg?.lidar_enabled === false && <div className="note" style={{ marginTop: 10 }}>
+            Disconnected on purpose. The port is free for other programs; nothing else in the app has stopped.
+          </div>}
           <div className="row" style={{ marginTop: 12 }}>
             <label className="field">Scan frequency (6–12 Hz)<input type="range" min={6} max={12} step={0.5} value={hz} onChange={(e) => setHz(Number(e.target.value))} /></label>
             <span className="mono" style={{ alignSelf: "end" }}>{hz} Hz</span>
@@ -589,18 +681,41 @@ export function Hardware() {
             <SensorRig rf={rf} height={210} />
             <div><TfLunaCloseup height={190} /><div className="faint" style={{ fontSize: 11, textAlign: "center" }}>TF-Luna · 35 × 21 × 13.5 mm</div></div>
           </div>
+          <div className="note" style={{ margin: "4px 0 10px", fontSize: 12 }}>
+            <b>One shared USB connection.</b> All three TF-Luna sensors are read by the Pico W and arrive over
+            its single USB serial link{pico?.port ? ` (${pico.port})` : ""}. They do not have USB connections of
+            their own, so disconnecting the Pico takes all three offline at once.
+          </div>
           <table className="t" style={{ margin: "4px 0 10px" }}>
-            <thead><tr><th>Sensor</th><th>Pico pin</th><th>Status</th><th>Distance</th><th>Signal</th><th>Frames ok / bad</th></tr></thead>
+            <thead><tr><th>Sensor</th><th>Pico pin</th><th>Status</th><th>Distance</th><th>Raw</th><th>Age</th><th>Last good</th><th>Signal</th><th>Frames ok / bad</th></tr></thead>
             <tbody>{(rf?.sensors ?? []).map((b) => (
               <tr key={b.pos}><td><span className="beam-chip" style={{ background: BEAM_COLOR[b.pos] }} />{b.name}</td>
                 <td className="mono">{b.pos === "L" ? "GP16/17 · UART0" : b.pos === "R" ? "GP8/9 · UART1" : "GP4/5 · I2C0"}</td>
-                <td><span className="chip"><span className={`dot ${b.status === "OK" ? "ok" : b.status === "SIMULATED" ? "warn" : b.fresh ? "warn" : ""}`} />{b.status}</span></td>
-                <td className="mono">{b.m != null ? `${b.m.toFixed(2)} m` : "—"}</td>
+                <td><span className="chip" title={b.fresh ? "" : "No line from this sensor within the freshness window"}>
+                  <span className={`dot ${b.status === "OK" ? "ok" : b.status === "SIMULATED" ? "warn" : b.fresh ? "warn" : ""}`} />{b.status}</span></td>
+                <td className="mono" style={{ fontWeight: 700 }}>{b.m != null ? `${b.m.toFixed(2)} m` : "—"}
+                  {b.corrected && <span className="faint" title={`Calibration correction applied (${b.correction_mode})${b.extrapolated ? ", outside the calibrated range" : ""}`}> cal{b.extrapolated ? "*" : ""}</span>}</td>
+                <td className="mono faint">{b.m_raw != null ? b.m_raw.toFixed(2) : "—"}</td>
+                <td className="mono">{b.age_s == null ? "—" : `${b.age_s.toFixed(2)} s`}</td>
+                <td className="mono">{ago(b.last_ok_t)}</td>
                 <td className="mono">{b.amp ?? "—"}</td>
                 <td className="mono">{b.frames_ok} / {b.frames_bad}</td></tr>))}</tbody>
           </table>
-          <div className="muted" style={{ fontSize: 12 }}>{s?.rangefinders.message}{s?.rangefinders.firmware ? ` · firmware ${s.rangefinders.firmware}` : ""}
-            {s ? ` · ${s.rangefinders.lines_ok} lines ok, ${s.rangefinders.lines_bad} rejected` : ""}</div>
+          <div className="row" style={{ marginBottom: 8 }}>
+            <label className="field">Pico serial port<select value={String(cfg?.rf_port ?? "auto")} onChange={(e) => patch({ rf_port: e.target.value })}>
+              <option value="auto">Auto-detect (USB VID 2E8A)</option>
+              {s?.ports.map((p) => <option key={p.device} value={p.device}>{p.device} · {p.description}</option>)}</select></label>
+            {cfg?.rf_enabled === false
+              ? <button className="btn primary" style={{ alignSelf: "end" }} onClick={() => act("/api/pico/connect", "Pico connecting")}>Connect</button>
+              : <button className="btn" style={{ alignSelf: "end" }} onClick={() => act("/api/pico/disconnect", "Pico disconnected", "All three TF-Luna sensors go offline: they share this one link.")}>Disconnect</button>}
+            <button className="btn" style={{ alignSelf: "end" }} disabled={cfg?.rf_enabled === false}
+              onClick={() => act("/api/pico/reconnect", "Reconnecting the Pico")}>Reconnect</button>
+          </div>
+          <div className="muted" style={{ fontSize: 12 }}>{pico?.message}{pico?.firmware ? ` · firmware ${pico.firmware}` : ""}
+            {pico ? ` · ${pico.lines_ok} lines ok, ${pico.lines_bad} rejected · ${pico.connects} connection${pico.connects === 1 ? "" : "s"} this session` : ""}
+            {pico?.last_t ? ` · last line ${ago(pico.last_t)}` : ""}</div>
+          {!!pico?.errors?.length && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
+            Last error reported: <span className="mono">{pico.errors[pico.errors.length - 1]}</span></div>}
           <details style={{ marginTop: 10 }}><summary className="muted" style={{ cursor: "pointer" }}>Wiring (confirmed on your Pico)</summary>
             <div className="kv" style={{ fontSize: 12, marginTop: 8 }}>
               <span>Sensor 1 · Left (UART)</span><span>GP16 TX / GP17 RX · UART0</span>
@@ -618,6 +733,41 @@ export function Hardware() {
               <tbody>{s.ports.map((p) => <tr key={p.device}><td className="mono">{p.device}</td><td>{p.description}</td>
                 <td className="mono">{p.vid != null ? `${p.vid.toString(16).padStart(4, "0")}:${p.pid?.toString(16).padStart(4, "0")}` : "—"}</td></tr>)}</tbody></table>
           )}
+        </div>
+        <div className="card">
+          <div className="spread"><h3>TFT SPI display (240 × 320)</h3>
+            <span className="chip"><span className="dot" /> PLANNED / NOT FUNCTIONAL</span></div>
+          <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+            Implementation: <b>PENDING HARDWARE VERIFICATION</b>. This module has not been detected, initialized
+            or tested, its display controller has not been identified, and no driver exists in the app. Nothing
+            in the software depends on it. The pins below are the intended wiring from the project notes: they are
+            documentation, not evidence of a connection.
+          </p>
+          <div className="kv" style={{ fontSize: 12 }}>
+            {Object.entries(s?.tft.pins ?? {}).map(([k, v]) => <div key={k} style={{ display: "contents" }}><span>{k}</span><span className="mono">{v}</span></div>)}
+            <span>Controller</span><span>not identified</span>
+          </div>
+          {s?.tft.conflict && <div className="note" style={{ marginTop: 10, fontSize: 12 }}><b>Pin conflict to resolve first:</b> {s.tft.conflict}</div>}
+        </div>
+        <div className="card">
+          <div className="spread"><h3>Performance & Optimization Mode</h3>
+            <span className="chip">{s?.optimization.auto ? `Auto → ${s.optimization.effective}` : s?.optimization.effective ?? "—"}</span></div>
+          <div className="seg" style={{ marginBottom: 10 }}>{OPT_PROFILES.map((p) => (
+            <button key={p} className={cfg?.opt_profile === p ? "on" : ""} onClick={() => patch({ opt_profile: p })}>
+              {p === "auto" ? "Auto" : p[0].toUpperCase() + p.slice(1)}</button>))}</div>
+          <div className="kv" style={{ fontSize: 12 }}>
+            <span>Process CPU</span><span>{s?.optimization.metrics.available ? `${(s.optimization.metrics.process_cpu_percent ?? 0).toFixed(0)} % of one core (${s.optimization.metrics.cores} cores)` : "not measured"}</span>
+            <span>Memory (RSS)</span><span>{s?.optimization.metrics.rss_mb != null ? `${s.optimization.metrics.rss_mb.toFixed(0)} MB` : "not measured"}</span>
+            <span>System CPU</span><span>{s?.optimization.metrics.system_cpu_percent != null ? `${s.optimization.metrics.system_cpu_percent.toFixed(0)} %` : "not measured"}</span>
+            <span>Processing latency</span><span>{s?.processing.ms != null ? `${s.processing.ms.toFixed(1)} ms per scan` : "—"}</span>
+            <span>Queue / dropped</span><span>{s ? `${s.processing.queue} waiting · ${s.processing.dropped_scans} dropped (${s.optimization.metrics.dropped_per_s.toFixed(2)}/s)` : "—"}</span>
+            <span>Visualization budget</span><span>{s ? `${s.optimization.budget.fps} fps · ${s.optimization.budget.max_points > 10000 ? "all" : s.optimization.budget.max_points} points · trail ${s.optimization.budget.trail}` : "—"}</span>
+            <span>Optional analytics</span><span>{s ? `refresh every ${s.optimization.budget.analytics_s} s${s.optimization.analytics_reduced ? " (reduced)" : ""}` : "—"}</span>
+          </div>
+          {s?.optimization.auto && s.optimization.auto_reason && <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>Auto: {s.optimization.auto_reason}</div>}
+          <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{s?.optimization.note}</div>
+          {s && !s.optimization.metrics.available && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
+            CPU and memory are not measured here ({s.optimization.metrics.note}). No numbers are invented in their place.</div>}
         </div>
         <div className="card">
           <h3>Background model</h3>
@@ -655,8 +805,25 @@ const FIELDS: { group: string; items: [string, string, number?][] }[] = [
   { group: "Filtering", items: [["range_min_m", "Minimum range (m)", 0.01], ["range_max_m", "Maximum range (m)", 0.5], ["drop_flagged", "Drop interference-flagged points (flag 2/3)"],
     ["min_intensity", "Minimum intensity (0–255)", 1], ["background_enabled", "Use background subtraction"], ["background_margin_m", "Background margin (m)", 0.05], ["background_absorb_s", "Still object becomes background after (s)", 5]] },
   { group: "Clustering (DBSCAN)", items: [["dbscan_eps_m", "Neighbourhood ε (m)", 0.01], ["dbscan_min_samples", "Min samples", 1], ["min_cluster_points", "Min points per object", 1]] },
-  { group: "Alerts", items: [["alert_sound", "Soft chime when something is close"], ["alert_volume", "Chime volume (0–1)", 0.05],
+  { group: "Audible warning", items: [["alert_sound", "Play a warning sound"], ["alert_volume", "Volume (0–1)", 0.05],
+    ["alert_beep_ms", "Beep length (ms)", 10],
+    ["alert_interval_warning_ms", "Repeat interval · WARNING (ms)", 100],
+    ["alert_interval_danger_ms", "Repeat interval · DANGER (ms)", 50],
+    ["alert_interval_critical_ms", "Repeat interval · CRITICAL (ms)", 20],
     ["alert_light", "Gentle glow around the window"]] },
+  { group: "Alert levels (clearance from the body; research values, not certified)", items: [
+    ["alert_warning_m", "WARNING within (m)", 0.05], ["alert_danger_m", "DANGER within (m)", 0.05],
+    ["alert_critical_m", "CRITICAL within (m)", 0.05],
+    ["alert_hysteresis_m", "Hysteresis before a level drops (m)", 0.01],
+    ["alert_confirm_n", "Cycles to confirm a rise (10 Hz)", 1],
+    ["alert_release_s", "Seconds to confirm a drop", 0.1]] },
+  { group: "Per-side thresholds (0 = use the global value)", items: [["alert_per_side", "Use per-side thresholds"],
+    ["alert_front_warning_m", "Front WARNING (m)", 0.05], ["alert_front_danger_m", "Front DANGER (m)", 0.05], ["alert_front_critical_m", "Front CRITICAL (m)", 0.05],
+    ["alert_left_warning_m", "Left WARNING (m)", 0.05], ["alert_left_danger_m", "Left DANGER (m)", 0.05], ["alert_left_critical_m", "Left CRITICAL (m)", 0.05],
+    ["alert_right_warning_m", "Right WARNING (m)", 0.05], ["alert_right_danger_m", "Right DANGER (m)", 0.05], ["alert_right_critical_m", "Right CRITICAL (m)", 0.05],
+    ["alert_rear_warning_m", "Rear WARNING (m)", 0.05], ["alert_rear_danger_m", "Rear DANGER (m)", 0.05], ["alert_rear_critical_m", "Rear CRITICAL (m)", 0.05]] },
+  { group: "Traffic Mode", items: [["traffic_mode", "Traffic Mode (manual: no speed sensor exists)"],
+    ["alert_approach_mps", "Closing speed that breaks a hold (m/s)", 0.05]] },
   { group: "TF-Luna sensors (Pico W)", items: [["rf_enabled", "Use the three TF-Luna sensors"]] },
   { group: "Vehicle geometry (uncalibrated until measured)", items: [["geometry_calibrated", "I measured these on the real vehicle"],
     ["vehicle_length_m", "Vehicle length (m)", 0.05], ["vehicle_width_m", "Vehicle width (m)", 0.05],
@@ -664,13 +831,42 @@ const FIELDS: { group: string; items: [string, string, number?][] }[] = [
     ["tfl_L_x_m", "Left TF-Luna forward (m)", 0.05], ["tfl_L_y_m", "Left TF-Luna left (m)", 0.05], ["tfl_L_yaw_deg", "Left TF-Luna facing (°)", 1],
     ["tfl_R_x_m", "Right TF-Luna forward (m)", 0.05], ["tfl_R_y_m", "Right TF-Luna left (m)", 0.05], ["tfl_R_yaw_deg", "Right TF-Luna facing (°)", 1],
     ["tfl_B_x_m", "Rear TF-Luna forward (m)", 0.05], ["tfl_B_y_m", "Rear TF-Luna left (m)", 0.05], ["tfl_B_yaw_deg", "Rear TF-Luna facing (°)", 1]] },
-  { group: "Obstacle thresholds (research values, not certified)", items: [["prox_danger_m", "DANGER within (m)", 0.05],
-    ["prox_warning_m", "WARNING within (m)", 0.05], ["prox_caution_m", "CAUTION within (m)", 0.05]] },
+  { group: "Fusion", items: [["fusion_tol_m", "LiDAR / TF-Luna agreement (m)", 0.05]] },
   { group: "Tracking", items: [["track_max_speed_mps", "Fastest object to expect (m/s)", 1], ["track_gate_m", "Association gate (m)", 0.1], ["track_max_missed", "Drop after missed scans", 1], ["track_confirm_hits", "Confirm after hits", 1], ["speed_min_frames", "Show speed after updates", 1]] },
   { group: "Risk zones (from proposal)", items: [["zone_warning_m", "Warning zone (m)", 0.1], ["zone_caution_m", "Caution zone (m)", 0.1], ["ttc_warning_s", "TTC warning (s)", 0.1], ["ttc_caution_s", "TTC caution (s)", 0.1]] },
   { group: "Classification & storage", items: [["ml_min_confidence", "ML minimum confidence", 0.05], ["log_interval_s", "Log interval per track (s)", 0.5], ["retention_days", "Keep history (days)", 1], ["open_browser", "Open browser on start"],
     ["exit_when_unplugged", "Close the app when the lidar is unplugged"], ["unplug_grace_s", "…after it is gone for (s)", 5]] },
 ];
+/** Audio test + the state of the browser's audio permission. Visual warnings work regardless. */
+export function AudioTest() {
+  const audio = useAudio();
+  const { status: s } = useLive();
+  const [msg, setMsg] = useState("");
+  const on = s?.alert_prefs.sound !== false;
+  return (
+    <div className="card">
+      <div className="spread"><h3>Audible warning</h3>
+        <span className="chip"><span className={`dot ${!on ? "" : audio?.blocked ? "warn" : "ok"}`} />
+          {!on ? "Muted" : audio?.blocked ? "Waiting for a click" : "Ready"}</span></div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Test each level. The sound repeats at the interval set for its level while the level lasts, not once per
+        sensor reading. Muting silences the sound only: detection and the visual warnings keep working.
+      </p>
+      <div className="row">
+        {[1, 2, 3].map((lv) => (
+          <button key={lv} className="btn sm" style={{ borderColor: LEVEL_COLOR[lv], color: LEVEL_COLOR[lv] }}
+            onClick={() => setMsg(audio?.test(lv) ? `Played ${LEVEL_NAME[lv]}` : "The browser is still blocking audio: click anywhere on the window, then try again.")}>
+            Test {LEVEL_NAME[lv]}</button>
+        ))}
+      </div>
+      {msg && <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{msg}</div>}
+      {audio?.blocked && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
+        Browsers only allow sound after you interact with the page. Click once anywhere in the window to enable it.
+      </div>}
+    </div>
+  );
+}
+
 export function Settings({ theme, setTheme }: ViewProps) {
   const toast = useToast();
   const [cfg, setCfg] = useState<Config | null>(null);
@@ -682,9 +878,12 @@ export function Settings({ theme, setTheme }: ViewProps) {
   return (
     <>
       <Header title="Settings" sub="Changes take effect right away and are remembered next time." />
-      <div className="card" style={{ marginBottom: 14 }}>
-        <h3>Appearance</h3>
-        <div className="seg">{["dark", "light", "system"].map((t) => <button key={t} className={theme === t ? "on" : ""} onClick={() => setTheme(t)}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div>
+      <div className="grid g2" style={{ marginBottom: 14 }}>
+        <div className="card">
+          <h3>Appearance</h3>
+          <div className="seg">{["dark", "light", "system"].map((t) => <button key={t} className={theme === t ? "on" : ""} onClick={() => setTheme(t)}>{t[0].toUpperCase() + t.slice(1)}</button>)}</div>
+        </div>
+        <AudioTest />
       </div>
       <div className="grid g2">{cfg && FIELDS.map((g) => (
         <div className="card" key={g.group}>

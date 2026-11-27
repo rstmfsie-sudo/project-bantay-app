@@ -254,6 +254,14 @@ class LidarDriver(threading.Thread):
         st = self.status
         while not self._halt.is_set():
             cfg = self.get_cfg()
+            if not cfg["lidar_enabled"]:
+                # Disconnected on purpose from the Hardware tab: the port is released (the `with serial...`
+                # block below has already closed it) and nothing is reopened until it is enabled again.
+                st.state, st.port = "disabled", None
+                st.message = "Disconnected in Hardware. Press Connect to open the port again."
+                self._restart.wait(1.0)
+                self._restart.clear()
+                continue
             if cfg["source"] != "serial":
                 st.state, st.message = "disconnected", f"Not using the LiDAR (source: {cfg['source']})"
                 self._restart.wait(1.0)

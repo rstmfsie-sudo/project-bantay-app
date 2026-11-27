@@ -23,7 +23,7 @@ function VehicleCanvas({ frameRef, rfRef }: { frameRef: React.MutableRefObject<F
       const rf = rfRef.current, f = frameRef.current;
       if (!rf) return;
       const v = rf.vehicle, th = rf.thresholds, cx = w / 2, cy = h / 2;
-      const reach = Math.max(4, th.caution + Math.max(v.length, v.width));
+      const reach = Math.max(4, th.warning + Math.max(v.length, v.width));
       const scale = Math.min(w, h) / (2 * reach);
       // vehicle frame -> screen (front up, left = screen left)
       const S = (vx: number, vy: number) => [cx - vy * scale, cy - vx * scale];
@@ -38,7 +38,8 @@ function VehicleCanvas({ frameRef, rfRef }: { frameRef: React.MutableRefObject<F
         ctx.strokeStyle = col; ctx.lineWidth = 1.2; ctx.setLineDash([5, 5]); ctx.stroke(); ctx.setLineDash([]);
         ctx.fillStyle = col; ctx.font = `10px ${css("--mono")}`; ctx.fillText(`${d.toFixed(1)} m`, x1 + 4, y0 + 12);
       };
-      contour(th.caution, "rgba(229,180,82,.55)"); contour(th.warning, "rgba(229,138,82,.7)"); contour(th.danger, "rgba(217,100,74,.85)");
+      // outer to inner: WARNING, DANGER, CRITICAL
+      contour(th.warning, "rgba(229,180,82,.55)"); contour(th.danger, "rgba(229,138,82,.7)"); contour(th.critical, "rgba(217,100,74,.85)");
 
       // LiDAR points (only from a fresh frame; foreground = new/moving things)
       if (f && Date.now() / 1000 - ((f as Frame & { t_wall?: number }).t_wall ?? 0) < 1.5) {
@@ -124,13 +125,17 @@ export default function VehicleView() {
                   <b style={{ textTransform: "uppercase", letterSpacing: ".1em", fontSize: 12 }}>{side}</b>
                   <span className="chip" style={{ color: LEVEL_COLOR[v?.level ?? 0], borderColor: LEVEL_COLOR[v?.level ?? 0] }}>{v?.label ?? "—"}</span>
                 </div>
-                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>{v?.nearest_m != null ? `${v.nearest_m.toFixed(2)} m` : "clear"}</div>
-                <div className="faint" style={{ fontSize: 11.5 }}>{v?.source ? `nearest from ${v.source}` : side === "front" ? "YDLIDAR only (no TF-Luna at the front)" : "nothing within range"}</div>
+                <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
+                  {v?.nearest_m != null ? `${v.nearest_m.toFixed(2)} m` : v?.valid === false ? "no data" : "clear"}</div>
+                <div className="faint" style={{ fontSize: 11.5 }}>
+                  {v?.source ? `nearest from ${v.source}` : v?.valid === false
+                    ? (side === "front" ? "no fresh LiDAR data (the front has no TF-Luna)" : "no fresh reading from this side — this is not a confirmed clear road")
+                    : "nothing within range"}</div>
               </div>);
           })}
           <div className="faint" style={{ fontSize: 11.5 }}>
-            Distances are clearance from the vehicle body. Thresholds: DANGER ≤ {rf?.thresholds.danger} m, WARNING ≤ {rf?.thresholds.warning} m,
-            CAUTION ≤ {rf?.thresholds.caution} m. These are adjustable research values (Settings), not certified safety limits. A TF-Luna measures distance only;
+            Distances are clearance from the vehicle body. Thresholds: CRITICAL ≤ {rf?.thresholds.critical} m, DANGER ≤ {rf?.thresholds.danger} m,
+            WARNING ≤ {rf?.thresholds.warning} m. These are adjustable research values (Settings), not certified safety limits. A TF-Luna measures distance only;
             it cannot tell what the object is.
           </div>
         </div>

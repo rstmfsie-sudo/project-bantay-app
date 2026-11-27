@@ -49,13 +49,27 @@ Tests: `.venv\Scripts\python -m pytest tests`
      and realistically hundreds before it beats the forest.
    Both are scored with cross-validation **grouped by object**: the test set never contains frames of an object seen in training.
 
-## Three range finders (Raspberry Pi Pico W)
+## Three TF-Luna range finders (Raspberry Pi Pico W)
 
 Flash `firmware/pico_rangefinders/main.py` to the Pico as `main.py` with Thonny (close the app first).
-It reads three TF-Luna/TFmini-style lidars (left TX on GP1, right TX on GP5, centre TX on GP9, 5 V power),
-sends readings at 20 Hz, and drives the warning LEDs (GP16/17/18) and a quiet buzzer (GP15).
-The app finds the Pico automatically and draws the three beams on the live scan.
-**Not yet tested on the real sensors.** Confirm the model first; set `SENSOR_TYPE = "pwm"` for pulse-width lidars.
+Wiring, read back from the program that was on the Pico on 2026-11-27 and confirmed by a live test in which all
+three sensors answered:
+
+| Sensor | Interface | Pins |
+|---|---|---|
+| Left | UART0 | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX |
+| Right | UART1 | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX |
+| Rear | I2C0, address 0x10 | GP4 SDA, GP5 SCL |
+
+Each sensor has its own peripheral, so there is no pin or address conflict. The firmware also drives warning
+LEDs (GP18/19/20) and a quiet buzzer (GP15) from its own distances, and the app never writes to the Pico.
+
+All three sensors reach the app over the Pico's **single** USB serial link; they have no USB connections of
+their own. The app finds the Pico by USB VID, shows each sensor's own status and freshness, and draws the three
+beams on the live scan. Firmware v2 was uploaded on 2026-11-27 but **its live output has not been observed yet**.
+
+A **TFT SPI 240 × 320 display** is a planned component only: not connected, not detected, no driver. See
+`docs/HARDWARE.md`.
 
 ## Digital twin
 
@@ -79,6 +93,10 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 | `backend/classify.py` | rule-based classifier, Random Forest training and inference |
 | `backend/pointnet.py` | optional PointNet-style neural classifier (PyTorch, CPU) |
 | `backend/tracking.py` | Kalman tracking, TTC and risk levels (proposal thresholds) |
+| `backend/vehicle.py` | vehicle/plot frames, clearance from the body, per-side nearest obstacle (measurement) |
+| `backend/alerting.py` | the four alert levels, hysteresis, temporal filtering, Traffic Mode, audio scheduling |
+| `backend/calibration.py` | statistics, correction models and calibration status for the TF-Lunas |
+| `backend/optimize.py` | measured CPU/memory and the visualization budget of each optimization profile |
 | `backend/db.py` | SQLite: detections and labeled samples |
 | `backend/engine.py`, `app.py` | pipeline glue, recording/replay, REST and WebSocket API |
 | `frontend/` | React + TypeScript UI (Canvas 2D, no CSS or chart frameworks) |
@@ -103,4 +121,29 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 - Objects hidden behind others are not seen, and a cluster's centroid shifts as its visible side changes. This biases speed and heading.
 - The rule thresholds in `backend/classify.py` are heuristics and must be calibrated on site.
 - Physical hardware testing has **not** been done. See the bench checklist in `docs/HARDWARE.md`.
-- Pico W is detected (by USB VID) but not used. No Pico firmware was written or changed.
+- **Traffic Mode is manual.** There is no GPS, wheel encoder, IMU or any other source of vehicle speed, so the
+  app cannot tell that the vehicle is stationary and never claims to. Traffic Mode changes only whether a repeat
+  warning sound is played; it never changes a measurement or a level, and never holds back CRITICAL.
+- The alert thresholds and the time-to-collision figures are configurable research values, not certified
+  vehicle-safety limits.
+- CPU and memory figures need `psutil`. Without it they are shown as "not measured" rather than estimated.
+- The TFT SPI display is not implemented.
+
+## Alerts, modes and calibration
+
+- **Four levels:** SAFE / WARNING / DANGER / CRITICAL, from the clearance between an obstacle and the vehicle
+  body, measured by the TF-Lunas and the LiDAR. Thresholds are per-level and optionally per side. A rise needs
+  a short confirmation (except to CRITICAL, which is immediate), and a drop needs hysteresis plus a release
+  delay, so the level does not flicker at a threshold.
+- **Audible warning:** one pattern per level, scheduled in the backend at the level's own repeat interval, so a
+  beep never plays per sensor packet. Volume, beep length and intervals are configurable, with a test button in
+  Settings. Muting silences the sound only; detection and the visual warnings are unaffected.
+- **Traffic Mode:** holds back repeats of stable WARNING/DANGER sounds, and escalates at once on rapid closing,
+  a new obstacle or a threshold crossing. CRITICAL is never held.
+- **Optimization Mode** (Auto / Performance / Balanced / High quality): changes only the visualization budget
+  (frame rate, displayed background points, trail length, decorative effects) and how often optional analytics
+  refresh. Acquisition, detection, tracking and the alert state machine always run at full rate.
+- **Calibration tab:** per-sensor collection against measured reference distances with mean, median, standard
+  deviation and error; piecewise corrections across several distances; sensor geometry and YDLIDAR alignment;
+  field-test records with environment metadata; and versioned profiles with save, load, export, import and
+  rollback. Raw measurements are always stored and never overwritten by a correction.

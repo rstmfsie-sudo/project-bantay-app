@@ -13,8 +13,8 @@ from __future__ import annotations
 
 import math
 
-LEVELS = ["SAFE", "CAUTION", "WARNING", "DANGER"]
-SIDES = ("front", "left", "right", "rear")
+# The four alert levels and the hysteresis/filtering live in alerting.py; this module only MEASURES.
+from .alerting import LEVELS, SIDES, raw_level
 TFL_SIDE = {"L": "left", "R": "right", "B": "rear"}
 TFL_NAMES = {"L": "TF-Luna Left", "R": "TF-Luna Right", "B": "TF-Luna Rear"}
 
@@ -43,16 +43,9 @@ def sensor_geometry(cfg) -> dict:
     return out
 
 
-def level_for(dist_m, cfg) -> int:
-    if dist_m is None:
-        return 0
-    if dist_m <= cfg["prox_danger_m"]:
-        return 3
-    if dist_m <= cfg["prox_warning_m"]:
-        return 2
-    if dist_m <= cfg["prox_caution_m"]:
-        return 1
-    return 0
+def level_for(dist_m, cfg, side="front") -> int:
+    """Instantaneous (unfiltered) level of one distance. The reported level comes from alerting.AlertState."""
+    return raw_level(dist_m, side, cfg)
 
 
 def clearance(vx, vy, cfg) -> float:
@@ -107,8 +100,11 @@ def monitor(cfg, frame_points, tfl: dict) -> dict:
         if lidar[s] is not None:
             cand.append((lidar[s], "YDLIDAR"))
         nearest, src = min(cand) if cand else (None, None)
-        lvl = level_for(nearest, cfg)
+        lvl = level_for(nearest, cfg, s)
+        # valid=False means NO measurement reached this side (sensor missing, stale or invalid). It is not
+        # the same as a measured clear road, and the UI must not draw it as SAFE.
         sides[s] = {"level": lvl, "label": LEVELS[lvl], "nearest_m": nearest, "source": src,
-                    "lidar_m": lidar[s], "tfl_m": t}
+                    "lidar_m": lidar[s], "tfl_m": t, "valid": bool(cand),
+                    "sensor": TFL_NAMES.get(pos_for_side.get(s, ""), None)}
     overall = max(v["level"] for v in sides.values())
     return {"sides": sides, "overall": overall, "overall_label": LEVELS[overall]}

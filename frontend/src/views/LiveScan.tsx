@@ -1,5 +1,5 @@
 import { useCallback, useState } from "react";
-import { api, CAT_COLOR, CATEGORIES, fmt, METHOD_LABEL, setSource, useLive, useToast } from "../api";
+import { api, CAT_COLOR, CATEGORIES, fmt, LEVEL_COLOR, LEVEL_NAME, METHOD_LABEL, setSource, useLive, useToast } from "../api";
 import ScanCanvas, { DEFAULT_LAYERS, Layers } from "../ScanCanvas";
 import { ReplayBar, SourceCard } from "../ReplayBar";
 import TwinView from "../TwinView";
@@ -9,9 +9,57 @@ const LAYER_NAMES: [keyof Layers, string][] = [
   ["ego", "Your motorcycle"], ["tracks", "Tracked objects"], ["solid3d", "3D objects"], ["labels", "Labels"], ["trails", "Trails"],
 ];
 
+/** Live proximity panel: the alert level, which sensor measured it, the three TF-Luna distances, how fresh
+ * the data is, and what the two modes are doing. All of it comes from the backend's alert state machine. */
+function AlertPanel({ fps }: { fps: number }) {
+  const { alert, rf, status: s, frame } = useLive();
+  const lvl = alert.S ?? 0;
+  const sides = alert.sides;
+  const worst = sides && Object.values(sides).filter((x) => x.level > 0).sort((a, b) => b.level - a.level)[0];
+  const mon = rf?.monitor;
+  const age = frame ? Date.now() / 1000 - ((frame as { t_wall?: number }).t_wall ?? 0) : null;
+  return (
+    <div className="card">
+      <div className={`levelbar l${lvl}`} role="status" style={{ marginBottom: 10 }}>
+        <span className="lv" style={{ color: LEVEL_COLOR[lvl] }}>{LEVEL_NAME[lvl]}</span>
+        <span style={{ fontWeight: 500, fontSize: 12.5 }}>
+          {worst ? `${worst.side} · ${worst.nearest_m != null ? `${worst.nearest_m.toFixed(2)} m` : "—"}${mon?.sides[worst.side as "left"]?.source ? ` · ${mon.sides[worst.side as "left"].source}` : ""}`
+                 : "nothing inside the alert zones"}
+        </span>
+      </div>
+      <div className="kv" style={{ fontSize: 12.5 }}>
+        {(["front", "left", "right", "rear"] as const).map((side) => {
+          const v = mon?.sides[side], a = sides?.[side];
+          return (
+            <div key={side} style={{ display: "contents" }}>
+              <span style={{ textTransform: "capitalize" }}>{side}</span>
+              <span className="mono" style={{ color: a?.level ? LEVEL_COLOR[a.level] : undefined }}>
+                {v?.nearest_m != null ? `${v.nearest_m.toFixed(2)} m` : v?.valid === false ? "no data" : "clear"}
+                {a?.level ? ` · ${LEVEL_NAME[a.level]}` : ""}{v?.source ? ` · ${v.source}` : ""}
+              </span>
+            </div>);
+        })}
+      </div>
+      <div className="kv" style={{ fontSize: 12, marginTop: 10 }}>
+        <span>TF-Luna L / R / Rear</span><span className="mono">{(rf?.sensors ?? []).map((x) => (x.m != null ? x.m.toFixed(2) : "—")).join(" / ") || "—"}</span>
+        <span>Scan age</span><span className="mono">{age == null ? "—" : `${age.toFixed(2)} s`}{age != null && age > 1.5 ? " · STALE, not driving warnings" : ""}</span>
+        <span>Pico link</span><span>{s?.rangefinders.state ?? "—"}{s?.rangefinders.rate_hz ? ` · ${s.rangefinders.rate_hz.toFixed(0)} lines/s` : ""}</span>
+        <span>Objects tracked</span><span>{frame?.tracks.length ?? 0}{frame?.tracks.some((t) => t.risk !== "CLEAR") ? ` · ${frame.tracks.filter((t) => t.risk !== "CLEAR").length} closing` : ""}</span>
+        <span>Traffic Mode</span><span>{s?.traffic_mode ? (alert.audio?.suppressed ? "on · holding a stable repeat" : "on") : "off"}</span>
+        <span>Optimization</span><span>{s?.optimization.auto ? `auto → ${s.optimization.effective}` : s?.optimization.effective ?? "—"} · {fps.toFixed(0)} fps drawn</span>
+        <span>Warning sound</span><span>{s?.alert_prefs.sound === false ? "muted (visual warnings unaffected)" : alert.audio?.reason || "silent"}</span>
+      </div>
+      {!!alert.traffic?.escalation?.length && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
+        Escalation: {alert.traffic.escalation.join(" · ")}</div>}
+    </div>
+  );
+}
+
 export default function LiveScan() {
   const { frameRef, rfRef, frame, status } = useLive();
   const toast = useToast();
+  const [fps, setFps] = useState(0);
+  const onFps = useCallback((v: number) => setFps(v), []);
   const [range, setRange] = useState(() => Number(localStorage.getItem("range") || 8));
   const [layers, setLayers] = useState<Layers>(() => ({ ...DEFAULT_LAYERS, ...JSON.parse(localStorage.getItem("layers") || "{}") }));
   const [persp, setPersp] = useState(false);
@@ -39,7 +87,7 @@ export default function LiveScan() {
     <div className="live-layout">
       <div className={`scanwrap ${persp ? "persp" : ""}`}>
         {view === "3d" ? <TwinView frameRef={frameRef} rfRef={rfRef} rangeMax={range} showEgo={layers.ego} /> :
-        <ScanCanvas frameRef={frameRef} rfRef={rfRef} rangeMax={range} layers={layers} selected={sel} onSelect={onSelect} resetKey={reset} />}
+        <ScanCanvas frameRef={frameRef} rfRef={rfRef} rangeMax={range} layers={layers} selected={sel} onSelect={onSelect} resetKey={reset} onFps={onFps} />}
         <div className="overlay" style={{ left: 14, top: 14 }}>
           <div className="seg">{[4, 8, 12].map((r) => (
             <button key={r} className={range === r ? "on" : ""} onClick={() => { setRange(r); localStorage.setItem("range", String(r)); }}>{r} m</button>
@@ -73,6 +121,7 @@ export default function LiveScan() {
         )}
       </div>
       <aside className="live-side">
+        <AlertPanel fps={fps} />
         <SourceCard status={status} />
         <div className="card">
           <h3>Scan</h3>

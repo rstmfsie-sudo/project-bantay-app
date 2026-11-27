@@ -16,6 +16,8 @@ import threading
 import time
 from dataclasses import dataclass, field
 
+from .calibration import correct
+
 log = logging.getLogger("bantay.rangefinders")
 PICO_VID = 0x2E8A
 STALE_S = 0.5
@@ -85,12 +87,18 @@ class SensorState:
     bytes: int = 0
     source: str = "pico"              # pico | simulation
 
-    def view(self, now: float) -> dict:
+    def view(self, now: float, correction: dict | None = None) -> dict:
+        """`m_raw` is exactly what the sensor reported; `m` is `m_raw` with the calibration correction
+        applied (identical when no correction is active). The raw value is always kept and reported."""
         fresh = self.last_rx_t is not None and now - self.last_rx_t < STALE_S
         live = fresh and self.dist_m is not None
         status = self.status if fresh else ("STALE" if self.last_rx_t else "OFFLINE")
+        raw = self.dist_m if live else None
+        corrected, extrapolated = correct(raw, correction)
         return {"id": self.id, "name": self.name, "pos": self.pos, "status": status, "fresh": fresh,
-                "m": self.dist_m if live else None, "amp": self.amp if fresh else None,
+                "m": corrected, "m_raw": raw, "amp": self.amp if fresh else None,
+                "corrected": corrected is not None and raw is not None and abs(corrected - raw) > 1e-9,
+                "extrapolated": extrapolated, "correction_mode": (correction or {}).get("mode", "none"),
                 "age_s": None if self.last_rx_t is None else round(now - self.last_rx_t, 2),
                 "last_ok_t": self.last_ok_t, "frames_ok": self.frames_ok, "frames_bad": self.frames_bad,
                 "bytes": self.bytes, "source": self.source}
@@ -121,6 +129,8 @@ class RangefinderLink(threading.Thread):
         self._halt = threading.Event()
         self._ser = None
         self.lock = threading.Lock()
+        # {pos: correction record from the calibration store}; the Engine keeps this up to date.
+        self.corrections: dict[str, dict] = {}
 
     # ------------------------------------------------------------------ public
     def stop(self):
@@ -129,11 +139,25 @@ class RangefinderLink(threading.Thread):
     def views(self, now=None) -> list[dict]:
         now = time.time() if now is None else now
         with self.lock:
-            return [s.view(now) for s in self.sensors.values()]
+            return [s.view(now, self.corrections.get(s.pos)) for s in self.sensors.values()]
 
     def readings(self, now=None) -> dict:
-        """{pos: metres or None} for fresh, valid readings only."""
+        """{pos: metres or None} for fresh, valid readings only, with any calibration correction applied."""
         return {v["pos"]: v["m"] for v in self.views(now)}
+
+    def raw_readings(self, now=None) -> dict:
+        """{pos: metres or None} as reported by the sensor. Calibration collection MUST use these."""
+        return {v["pos"]: v["m_raw"] for v in self.views(now)}
+
+    def reconnect(self):
+        """Drop the serial connection; the thread reopens it on its next cycle (no restart of the app)."""
+        ser, self._ser = self._ser, None
+        if ser is not None:
+            try:
+                ser.close()
+            except Exception:
+                pass
+        return bool(ser)
 
     def inject_simulated(self, readings: dict, now=None):
         """Simulation source: digital-twin ray casts, marked SIMULATED (never reported as Pico data)."""

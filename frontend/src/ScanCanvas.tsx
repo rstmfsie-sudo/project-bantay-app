@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CAT_COLOR, Frame, LEVEL_COLOR, POS_NAME, RF } from "./api";
+import { CAT_COLOR, Frame, LEVEL_COLOR, POS_NAME, RF, useLive } from "./api";
 
 /** TF-Luna colours: Left blue, Right purple, Rear green. */
 export const BEAM_COLOR: Record<string, string> = { L: "#7EA6E0", R: "#C3A1EC", B: "#8CC79A" };
@@ -63,12 +63,14 @@ type Props = {
   onSelect?: (trackId: number | null) => void;
   resetKey?: number;
   compact?: boolean;
+  /** Called about once a second with the canvas's measured repaint rate (real frames, not a target). */
+  onFps?: (fps: number) => void;
 };
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 /** 2D polar plot of a single-plane scan. World: metres, +x right, +y up, sensor at origin. */
-export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected, onSelect, resetKey, compact }: Props) {
+export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected, onSelect, resetKey, compact, onFps }: Props) {
   const ref = useRef<HTMLCanvasElement>(null);
   const view = useRef({ zoom: 1, px: 0, py: 0 });
   const props = useRef({ rangeMax, layers, selected });
@@ -76,6 +78,13 @@ export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected
   const [hover, setHover] = useState<{ x: number; y: number } | null>(null);
   const hoverRef = useRef(hover);
   hoverRef.current = hover;
+  // Optimization Mode budget. DISPLAY ONLY: the full scan is still processed, logged and used for alerts;
+  // this just limits how many points this canvas paints, how long trails are, and how often it redraws.
+  const { status } = useLive();
+  const budget = useRef(status?.optimization.budget);
+  budget.current = status?.optimization.budget;
+  const lastDraw = useRef(0);
+  const fps = useRef({ frames: 0, t: performance.now(), value: 0 });
 
   useEffect(() => { view.current = { zoom: 1, px: 0, py: 0 }; }, [resetKey]);
 
@@ -85,6 +94,14 @@ export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected
     let raf = 0, colors = readColors(), themeTick = 0;
     const draw = () => {
       raf = requestAnimationFrame(draw);
+      // frame-rate budget: skip this repaint if the profile asks for fewer frames per second
+      const maxFps = budget.current?.fps ?? 25;
+      const nowMs = performance.now();
+      if (nowMs - lastDraw.current < 1000 / maxFps - 1) return;
+      lastDraw.current = nowMs;
+      const fp = fps.current;
+      fp.frames++;
+      if (nowMs - fp.t >= 1000) { fp.value = (fp.frames * 1000) / (nowMs - fp.t); fp.frames = 0; fp.t = nowMs; onFps?.(fp.value); }
       if (++themeTick % 60 === 0) colors = readColors();
       const dpr = window.devicePixelRatio || 1;
       const w = cv.clientWidth, h = cv.clientHeight;
@@ -129,8 +146,14 @@ export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected
           ctx.fillStyle = colors.rejected;
           for (const [x, y] of f.rejected) ctx.fillRect(sx(x) - 1, sy(y) - 1, 2, 2);
         }
-        for (const [x, y, k] of f.points) {
-          if (k === 0 && !layers.filtered) continue;
+        // display-only decimation: draw every nth background point when the budget is smaller than the scan.
+        // Foreground points (k >= 1, i.e. detected objects) are ALWAYS drawn in full - they are the safety-
+        // relevant ones and must never thin out.
+        const maxPts = budget.current?.max_points ?? 100000;
+        const step = f.points.length > maxPts ? Math.ceil(f.points.length / maxPts) : 1;
+        for (let i = 0; i < f.points.length; i++) {
+          const [x, y, k] = f.points[i];
+          if (k === 0 && (!layers.filtered || (step > 1 && i % step))) continue;
           ctx.fillStyle = k === 0 ? colors.point : k === 1 || !layers.clusters ? colors.fg : colors.cluster;
           ctx.fillRect(sx(x) - ps / 2, sy(y) - ps / 2, ps, ps);
         }
@@ -165,7 +188,8 @@ export default function ScanCanvas({ frameRef, rfRef, rangeMax, layers, selected
             const sel = t.id === selected;
             if (layers.trails && t.trail.length > 1) {
               ctx.strokeStyle = col; ctx.globalAlpha = 0.45; ctx.lineWidth = 1.5;
-              ctx.beginPath(); t.trail.forEach(([x, y], i) => (i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)))); ctx.stroke();
+              const trail = t.trail.slice(-(budget.current?.trail ?? 40));   // display-only history length
+              ctx.beginPath(); trail.forEach(([x, y], i) => (i ? ctx.lineTo(sx(x), sy(y)) : ctx.moveTo(sx(x), sy(y)))); ctx.stroke();
               ctx.globalAlpha = 1;
             }
             const [x0, y0, x1, y1] = t.box;

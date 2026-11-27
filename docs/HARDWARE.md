@@ -94,11 +94,56 @@ The firmware also uses LEDs on GP18 / GP19 / GP20 and a buzzer on GP15.
   - The id must match its position (1 = L, 2 = R, 3 = B). The app rejects anything else.
 - **Other lines:** `$DIAG,...` once per second, and `$BOOT,...` at start and every 10 s.
 - **Checksum:** NMEA-style XOR of the characters between `$` and `*`.
-- **App to Pico:** `!A,<left>,<right>,<overall>`, levels 0 (safe) to 3 (danger), for the LEDs and buzzer.
+- **App to Pico: nothing.** The link is read-only in both the firmware and `backend/rangefinders.py`: the Pico
+  computes its own LED and buzzer levels from its own distances, so it keeps warning without the PC, and the app
+  never writes (unread input would fill the Pico's USB receive buffer and block Ctrl-C from reaching the REPL).
+  An earlier draft of this document described an `!A,<left>,<right>,<overall>` command; no such command exists.
+
+### One shared USB connection
+All three TF-Luna sensors reach the app through the Pico's **single** USB serial link. They have no USB
+connections of their own, so disconnecting the Pico (Hardware → Disconnect) takes all three offline at once.
+The app shows them as three sensors on one shared link, with each sensor's own freshness and frame counters.
+
+## TFT SPI display, 240 × 320 — PLANNED / NOT FUNCTIONAL
+
+**Implementation: PENDING HARDWARE VERIFICATION.** This module has never been detected, initialized or tested.
+Its display controller has not been identified, no driver exists anywhere in the project, and nothing in the
+app or the firmware depends on it. It appears in the Hardware tab only as a planned inventory item.
+
+Provisional signal mapping from the project notes (documentation of intent, **not** evidence of a connection):
+
+| Signal | Pin |
+|---|---|
+| SCK / SPI clock | GP10 (physical pin 14) |
+| MOSI / display data | GP11 (physical pin 15) |
+| RST | GP12 (physical pin 16) |
+| DC | GP13 (physical pin 17) |
+| CS | GP14 (physical pin 19) |
+| LED / backlight | GP15 (physical pin 20) |
+
+**Conflict to resolve before any TFT work:** firmware v2 already drives the buzzer on **GP15** (quiet PWM). The
+backlight pin and the buzzer cannot both own GP15. One of them must move, and that decision belongs to the
+researcher at the bench. No working sensor assignment was changed to accommodate this display.
+
+Before a driver is written, the controller must be identified (ILI9341, ST7789 and others share this pin-out
+but need different initialization sequences), and power and ground wiring must be checked by the researcher.
+This document gives no power or ground wiring instructions.
 
 ### Still to do on the real hardware
 1. Firmware v2 was uploaded to the Pico on 2026-11-27. The USB devices were then unplugged before its output
    could be read. Plug back in: the Hardware page should show all three sensors `OK`.
 2. Check that every sensor reports `OK` with a sensible distance. Hold a card at a tape-measured distance.
-3. Measure the real mounting positions and directions. Enter them in Settings, under Vehicle geometry,
-   then tick "I measured these".
+3. Measure the real mounting positions and directions. Enter them in the **Calibration → Sensor geometry** tab,
+   then tick "I measured these on the real vehicle".
+4. Calibrate each TF-Luna against at least two tape-measured distances in **Calibration → TF-Luna distance**,
+   then apply the piecewise correction and collect one more run to validate it. A sensor only reaches the
+   "Calibrated" status after that validating run; entering a correction alone is not enough.
+5. Align the YDLIDAR with **Calibration → YDLIDAR alignment**: place a single target straight ahead and adjust
+   the rotation offset until the reported bearing matches the vehicle's nose.
+
+### Alert level naming (changed in 1.1)
+The four proximity levels are **SAFE / WARNING / DANGER / CRITICAL** (0 to 3). Earlier versions called them
+SAFE / CAUTION / WARNING / DANGER. The numeric levels and all distances are unchanged; only the names moved, and
+the old settings `prox_caution_m`, `prox_warning_m` and `prox_danger_m` are carried over automatically to
+`alert_warning_m`, `alert_danger_m` and `alert_critical_m`, keeping any value you had measured. Rows already in
+the detections table keep whatever vocabulary they were written with.

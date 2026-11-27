@@ -277,7 +277,18 @@ table.t { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-
   animation: breathe 3.2s ease-in-out infinite; }
 .window.alert-2 { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--bad) 60%, transparent), 0 0 60px color-mix(in srgb, var(--bad) 34%, transparent), 0 30px 80px rgba(0,0,0,.35);
   animation: breathe 1.8s ease-in-out infinite; }
+/* CRITICAL: the strongest visual state. Readability of the warning wins over calm aesthetics here. */
+.window.alert-3 { box-shadow: 0 0 0 2.5px var(--bad), 0 0 80px color-mix(in srgb, var(--bad) 55%, transparent), 0 30px 80px rgba(0,0,0,.4);
+  animation: breathe 0.9s ease-in-out infinite; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 1px transparent, 0 0 18px transparent, 0 30px 80px rgba(0,0,0,.35); } }
+/* Alert level banner on the live views: always legible, never dependent on colour alone (it carries text). */
+.levelbar { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: var(--r-md);
+  border: 1px solid var(--line-2); font: 600 13px var(--font); }
+.levelbar .lv { font: 700 12px var(--mono); letter-spacing: .14em; }
+.levelbar.l0 { border-color: color-mix(in srgb, var(--ok) 40%, transparent); }
+.levelbar.l1 { border-color: color-mix(in srgb, var(--warn) 55%, transparent); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+.levelbar.l2 { border-color: color-mix(in srgb, var(--accent-hi) 65%, transparent); background: color-mix(in srgb, var(--accent-hi) 13%, transparent); }
+.levelbar.l3 { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 18%, transparent); }
 .lamp { width: 10px; height: 10px; border-radius: 50%; background: var(--surface-3); transition: background .5s, box-shadow .5s; }
 .lamp.l1 { background: var(--accent-hi); box-shadow: 0 0 10px var(--accent-hi); }
 .lamp.l2 { background: var(--bad); box-shadow: 0 0 12px var(--bad); }

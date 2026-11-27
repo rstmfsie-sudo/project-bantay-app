@@ -12,11 +12,14 @@ import threading
 import time
 from pathlib import Path
 
+from . import calibration
+from .alerting import AlertState
 from .classify import ML_FEATURES, MLClassifier, feature_vector, rule_classify
-from .config import DATA, Config
+from .config import DATA, DEFAULTS, Config
+from .optimize import Optimizer
 from .db import DB
 from .pointnet import PointNetClassifier
-from .rangefinders import RangefinderLink
+from .rangefinders import SENSORS, RangefinderLink
 from . import twin
 from .twin import SimulationThread
 from . import vehicle
@@ -26,6 +29,7 @@ from .tracking import Tracker
 from .ydlidar import LidarDriver, Scan
 
 log = logging.getLogger("bantay.engine")
+SENSOR_NAMES = {pos: name for name, pos in SENSORS.values()}   # {"L": "TF-Luna Left", ...}
 
 
 class Engine:
@@ -37,6 +41,9 @@ class Engine:
         self.ml = MLClassifier()
         self.nn = PointNetClassifier()
         self.ml_job = {"running": False, "progress": 0.0, "message": "idle", "results": {}}
+        self.cal_job = {"running": False, "progress": 0.0, "message": "idle", "raw": [], "n": 0}
+        self.opt = Optimizer()
+        self._dropped_mark = (0, time.time())    # for the dropped-scans-per-second rate
         if self.cfg.get()["classifier"] == "twin":        # the separate twin model became Random Forest data="twin"
             self.cfg.update({"classifier": "ml"})
         self.q: queue.Queue[Scan] = queue.Queue(maxsize=3)
@@ -58,13 +65,17 @@ class Engine:
         self.sim = SimulationThread(self)
         self.driver = LidarDriver(self.cfg.get, self.on_scan)
         self.rf = RangefinderLink(self.cfg.get)
-        self.alert = {"L": 0, "R": 0, "S": 0, "reasons": [], "monitor": None}
+        self.alerts = AlertState()
+        self.alert = {"L": 0, "R": 0, "S": 0, "reasons": [], "monitor": None,
+                      "level": 0, "label": "SAFE", "sides": {}, "audio": {"play_seq": 0}}
         self.alert_seq = 0
 
     def start(self):
         if self.driver.is_alive():   # lifespan may run more than once (tests)
             return
         self.db.purge(self.cfg.get()["retention_days"])
+        self.db.purge_alerts(self.cfg.get()["retention_days"])
+        self.refresh_corrections()
         threading.Thread(target=self._process_loop, daemon=True, name="processing").start()
         threading.Thread(target=self._housekeeping, daemon=True, name="housekeeping").start()
         threading.Thread(target=self._unplug_watch, daemon=True, name="unplug-watch").start()
@@ -177,6 +188,7 @@ class Engine:
         while True:
             time.sleep(3600)
             self.db.purge(self.cfg.get()["retention_days"])
+            self.db.purge_alerts(self.cfg.get()["retention_days"])
             self._counted = dict(list(self._counted.items())[-5000:])   # bound memory on long runs
 
     # ------------------------------------------------------------ machine learning
@@ -251,12 +263,11 @@ class Engine:
         return frame["points"] if frame and now - frame.get("t_wall", 0) < 1.5 else None
 
     def compute_alert(self, cfg, frame, tfl_readings, now):
-        """Vehicle obstacle monitoring (SAFE..DANGER per side, from the TF-Lunas and the LiDAR) merged with the
-        tracked objects' time-to-collision risk. Returns levels 0..3 for the left, right and overall indicators."""
+        """Vehicle obstacle monitoring: measure (vehicle.monitor), then classify with hysteresis and
+        temporal filtering (alerting.AlertState). A closing tracked object can only RAISE a side's level.
+        Returns the alert record the UI and the audio scheduler consume."""
         mon = vehicle.monitor(cfg, self.fresh_points(frame, now), tfl_readings or {})
-        L, R = mon["sides"]["left"]["level"], mon["sides"]["right"]["level"]
-        S = mon["overall"]
-        reasons = [f"{s} {v['nearest_m']:.2f} m ({v['source']})" for s, v in mon["sides"].items() if v["level"]]
+        floor, extra = {}, []
         if frame and now - frame.get("t_wall", 0) < 1.5:
             for t in frame.get("tracks", []):
                 lvl = self.TRACK_LEVEL[t["risk"]]
@@ -264,28 +275,143 @@ class Engine:
                     continue
                 vx, vy = vehicle.to_vehicle(t["x"], t["y"], cfg)
                 side = vehicle.sector(vx, vy)
-                if side == "left":
-                    L = max(L, lvl)
-                elif side == "right":
-                    R = max(R, lvl)
-                S = max(S, lvl)
-                reasons.append(f"{t['category']} #{t['id']} closing, {side}")
-        return {"L": L, "R": R, "S": S, "reasons": reasons[:4], "monitor": mon}
+                floor[side] = max(floor.get(side, 0), lvl)
+                extra.append(f"{t['category']} #{t['id']} closing, {side}")
+        a = self.alerts.update(mon, floor, cfg, now)
+        a["reasons"] = (a["reasons"] + extra)[:4]
+        return a
 
     def _alert_loop(self):
-        """Vehicle monitoring at 10 Hz. Must never stop: an exception is logged and the next cycle runs.
+        """Vehicle monitoring at 10 Hz, independent of the UI and of the optimization profile. Must never
+        stop: an exception is logged and the next cycle runs.
         (The Pico drives its own LEDs/buzzer from its own sensors; the app never writes to it.)"""
         while True:
             time.sleep(0.1)
             try:
                 cfg, now = self.cfg.get(), time.time()
                 a = self.compute_alert(cfg, self.frame, self.rf.readings(now), now)
-                if (a["L"], a["R"], a["S"]) != (self.alert["L"], self.alert["R"], self.alert["S"]):
+                if (a["L"], a["R"], a["S"]) != (self.alert["L"], self.alert["R"], self.alert["S"]) \
+                        or a["audio"]["play_seq"] != self.alert.get("audio", {}).get("play_seq"):
                     self.alert_seq += 1
+                if a["S"] != self.alert["S"]:
+                    self.db.add_alert(now, a)
                 self.alert = a
             except Exception:
                 log.exception("vehicle monitoring cycle failed")
                 time.sleep(1)
+
+    # ------------------------------------------------------------ calibration
+    def refresh_corrections(self):
+        """Reload the stored correction models into the live TF-Luna link (no restart needed)."""
+        self.rf.corrections = self.db.corrections()
+        return self.rf.corrections
+
+    def calibration_status(self, cfg=None) -> dict:
+        """Per-sensor calibration state: runs, active correction, status and why."""
+        cfg = cfg or self.cfg.get()
+        corr = self.db.corrections()
+        out = {}
+        for pos in ("L", "R", "B"):
+            runs = self.db.calib_runs(sensor=pos, limit=200)
+            out[pos] = {"sensor": pos, "name": SENSOR_NAMES[pos], "correction": corr.get(pos),
+                        "runs": len(runs), "last_run": runs[0] if runs else None,
+                        "geometry": {k: cfg[f"tfl_{pos}_{k}"] for k in ("x_m", "y_m", "yaw_deg")},
+                        **calibration.status(runs, corr.get(pos), calibration.geometry_fingerprint(cfg, pos))}
+        return out
+
+    def start_calibration(self, sensor: str, reference_m: float | None, duration_s: float, kind: str,
+                          meta: dict) -> dict:
+        """Collect RAW readings of one TF-Luna for `duration_s`, then store the run with its statistics.
+
+        Raw readings are kept in full. Acquisition keeps running: this only samples what already arrives.
+        """
+        if sensor not in ("L", "R", "B"):
+            raise ValueError("sensor must be L, R or B")
+        if self.cal_job.get("running"):
+            raise ValueError("A calibration collection is already running")
+        if not 1.0 <= duration_s <= 120.0:
+            raise ValueError("duration must be 1-120 s")
+        self.cal_job = {"running": True, "sensor": sensor, "kind": kind, "reference_m": reference_m,
+                        "progress": 0.0, "n": 0, "raw": [], "message": "collecting", "run_id": None}
+        threading.Thread(target=self._cal_job, args=(sensor, reference_m, duration_s, kind, meta),
+                         daemon=True, name="calibration").start()
+        return self.cal_job
+
+    def _cal_job(self, sensor, reference_m, duration_s, kind, meta):
+        j = self.cal_job
+        try:
+            end = time.time() + duration_s
+            raw, invalid = [], 0
+            while time.time() < end:
+                time.sleep(0.05)
+                v = self.rf.raw_readings().get(sensor)       # RAW: a correction must never be calibrated on
+                if v is None:
+                    invalid += 1
+                else:
+                    raw.append(round(v, 4))
+                j.update(progress=max(0.0, min(1.0, 1 - (end - time.time()) / duration_s)),
+                         n=len(raw), raw=raw[-200:], invalid=invalid)
+            s = calibration.summarize_run(reference_m, raw)
+            corr = self.db.corrections().get(sensor)
+            corrected, _ = calibration.correct(s["median_m"], corr)
+            row = {"ts": time.time(), "kind": kind, "sensor": sensor, "duration_s": duration_s, "raw": raw,
+                   "corrected_m": corrected, **{k: s[k] for k in
+                   ("reference_m", "n", "mean_m", "median_m", "stdev_m", "min_m", "max_m", "error_m")},
+                   **{k: meta.get(k) for k in
+                      ("environment", "lighting", "target_material", "surface", "notes", "result")}}
+            rid = self.db.add_calib_run(row)
+            j.update(running=False, progress=1.0, run_id=rid, stats=s, invalid=invalid,
+                     message=("no valid reading from this sensor during the run" if not raw else
+                              f"{len(raw)} readings collected"))
+        except Exception as e:
+            log.exception("calibration run failed")
+            j.update(running=False, message=f"failed: {e}")
+
+    def apply_correction(self, sensor: str, mode: str, points=None) -> dict:
+        """Store a correction model for one sensor. Points default to the recorded calibration runs."""
+        if mode not in calibration.MODES:
+            raise ValueError(f"mode must be one of {calibration.MODES}")
+        cfg = self.cfg.get()
+        runs = self.db.calib_runs(kind="calibration", sensor=sensor, limit=200)
+        pts = points if points is not None else calibration.build_points(runs)
+        if mode != "none" and not pts:
+            raise ValueError("No calibration runs with a reference distance yet: collect one first")
+        self.db.set_correction(sensor, mode, pts, "applied",
+                               note=f"{len(pts)} reference distance(s)",
+                               geom=calibration.geometry_fingerprint(cfg, sensor))
+        self.refresh_corrections()
+        return self.calibration_status(cfg)[sensor]
+
+    def clear_correction(self, sensor: str):
+        self.db.delete_correction(sensor)
+        self.refresh_corrections()
+        return self.calibration_status()[sensor]
+
+    # ------------------------------------------------------------ calibration profiles
+    PROFILE_KEYS = [k for k in DEFAULTS if k.startswith(("alert_", "tfl_", "lidar_mount_", "vehicle_",
+                                                         "prox_", "fusion_", "angle_offset", "mirror",
+                                                         "range_", "dbscan_", "background_",
+                                                         "min_cluster_points", "min_intensity",
+                                                         "geometry_calibrated", "traffic_mode"))]
+
+    def profile_snapshot(self, cfg=None) -> dict:
+        """What a calibration profile stores: geometry, corrections, alignment, thresholds, filtering."""
+        cfg = cfg or self.cfg.get()
+        return {"version": 1, "settings": {k: cfg[k] for k in self.PROFILE_KEYS},
+                "corrections": self.db.corrections(),
+                "saved_at": time.time()}
+
+    def apply_profile(self, data: dict) -> dict:
+        """Load a profile. Unknown keys are ignored; corrections are replaced only if the profile has them."""
+        settings = {k: v for k, v in (data.get("settings") or {}).items() if k in DEFAULTS}
+        cfg = self.cfg.update(settings) if settings else self.cfg.get()
+        for pos, c in (data.get("corrections") or {}).items():
+            if pos in ("L", "R", "B") and c:
+                self.db.set_correction(pos, c.get("mode", "none"), c.get("points", []),
+                                       c.get("status", "applied"), c.get("note", "restored from profile"),
+                                       c.get("geom", ""))
+        self.refresh_corrections()
+        return cfg
 
     def rf_frame(self):
         """TF-Luna states with their mounting geometry (plot frame), the vehicle outline, and the monitor result."""
@@ -297,7 +423,8 @@ class Engine:
                 "vehicle": {"x": ox, "y": oy, "front_deg": cfg["angle_offset_deg"], "length": cfg["vehicle_length_m"],
                             "width": cfg["vehicle_width_m"], "calibrated": cfg["geometry_calibrated"]},
                 "monitor": self.alert.get("monitor"),
-                "thresholds": {k: cfg[f"prox_{k}_m"] for k in ("danger", "warning", "caution")}}
+                "thresholds": {k: cfg[f"alert_{k}_m"] for k in ("warning", "danger", "critical")},
+                "per_side": self.alert.get("thresholds")}
 
     def unplugged_for(self, now=None) -> float | None:
         """Seconds since a lidar that WAS scanning stopped delivering, or None (never connected / replay / fine)."""
@@ -375,11 +502,29 @@ class Engine:
         ports = [{"device": p.device, "description": p.description, "vid": p.vid, "pid": p.pid}
                  for p in list_ports.comports()]
         pico = [p for p in ports if p["vid"] == 0x2E8A]
+        now = time.time()
+        n, t = self._dropped_mark
+        dropped_rate = (self.dropped - n) / max(1e-6, now - t)
+        if now - t > 2:
+            self._dropped_mark = (self.dropped, now)
         return {
-            "uptime_s": time.time() - self.started,
-            "lidar": {**ls.__dict__, "stale": ls.last_scan_t is None or time.time() - ls.last_scan_t > 2},
+            "uptime_s": now - self.started,
+            "lidar": {**ls.__dict__, "stale": ls.last_scan_t is None or now - ls.last_scan_t > 2,
+                      "enabled": cfg["lidar_enabled"]},
             "pico": {"detected": bool(pico), "port": pico[0]["device"] if pico else None,
-                     "role": "optional (direct-USB architecture: not used for lidar data)"},
+                     "role": "one shared USB serial link carrying all three TF-Luna readings"},
+            "optimization": self.opt.state(cfg, self.proc_ms, dropped_rate, now),
+            "calibration": self.calibration_status(cfg),
+            "cal_job": {k: v for k, v in self.cal_job.items() if k != "raw"},
+            "traffic_mode": cfg["traffic_mode"],
+            # The TFT SPI display is a PLANNED component. No driver exists and nothing in the app depends
+            # on it; these pins are documentation of the intended wiring only, not evidence of a connection.
+            "tft": {"status": "PLANNED / NOT FUNCTIONAL", "implementation": "PENDING HARDWARE VERIFICATION",
+                    "controller": "not identified", "verified": False,
+                    "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",
+                             "DC": "GP13 (pin 17)", "CS": "GP14 (pin 19)", "LED": "GP15 (pin 20)"},
+                    "conflict": "GP15 is driven as the buzzer by Pico firmware v2; the TFT backlight pin "
+                                "must be moved or the buzzer reassigned before any TFT work."},
             "replay": self.replay.state(),
             "ports": ports,
             "processing": {"ms": self.proc_ms, "dropped_scans": self.dropped, "queue": self.q.qsize()},
@@ -391,7 +536,8 @@ class Engine:
             "ml_job": self.ml_job,
             "rangefinders": {**self.rf.status.__dict__, "sensors": self.rf.views()},
             "alert": self.alert,
-            "alert_prefs": {"sound": cfg["alert_sound"], "volume": cfg["alert_volume"], "light": cfg["alert_light"]},
+            "alert_prefs": {"sound": cfg["alert_sound"], "volume": cfg["alert_volume"], "light": cfg["alert_light"],
+                            "beep_ms": cfg["alert_beep_ms"]},
             "nn": {"installed": self.nn.installed, "available": self.nn.available, "meta": self.nn.meta,
                    "active": cfg["classifier"] == "nn"},
             "source": cfg["source"], "recording": cfg["record"],

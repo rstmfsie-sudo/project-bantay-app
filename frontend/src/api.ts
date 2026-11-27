@@ -35,11 +35,17 @@ export type Status = {
   background: { ready: boolean; progress: number; enabled: boolean; absorb_s: number };
   ml: { available: boolean; active: boolean; meta: MLMeta | null };
   nn?: { installed: boolean; available: boolean; active: boolean; meta: MLMeta | null };
+  optimization: Optimization;
+  calibration: Record<string, CalStatus>;
+  cal_job: CalJob;
+  traffic_mode: boolean;
+  tft: { status: string; implementation: string; controller: string; verified: boolean;
+    pins: Record<string, string>; conflict: string };
   source: string; recording: boolean;
   dataset: Record<string, { samples: number; objects: number }>;
   closing_in: number | null;
   alert: Alert;
-  alert_prefs: { sound: boolean; volume: number; light: boolean };
+  alert_prefs: { sound: boolean; volume: number; light: boolean; beep_ms: number };
   rangefinders: { state: string; port: string | null; message: string; rate_hz: number; firmware: string | null;
     lines_ok: number; lines_bad: number; errors: string[]; last_t: number | null; connects: number; sensors: TFLSensor[] };
   twin_dataset: TwinDataset | null;
@@ -56,22 +62,76 @@ export type MLMeta = {
   real_cv?: { accuracy: number; samples: number; confusion_matrix: number[][] } | null;
 };
 export type Config = Record<string, number | string | boolean>;
-export type Alert = { L: number; R: number; S: number; reasons: string[]; monitor?: Monitor | null };
+/** Optimization Mode. `metrics.available` is false when psutil is missing: CPU and memory are then
+ * genuinely not measured and must be shown as unknown, never as a guess. */
+export type Optimization = {
+  profile: string; effective: string; auto: boolean; auto_reason: string;
+  budget: { fps: number; max_points: number; trail: number; effects: boolean; analytics_s: number };
+  metrics: { cpu_percent: number | null; process_cpu_percent?: number | null; rss_mb: number | null;
+    system_cpu_percent: number | null; cores: number | null; available: boolean; note: string;
+    proc_ms: number | null; dropped_per_s: number };
+  note: string; analytics_reduced: boolean;
+};
+export const OPT_PROFILES = ["auto", "performance", "balanced", "quality"] as const;
+export const CAL_STATUS_LABEL: Record<string, string> = {
+  UNCALIBRATED: "Uncalibrated", PARTIALLY_CALIBRATED: "Partially calibrated",
+  NEEDS_VALIDATION: "Needs validation", CALIBRATED: "Calibrated", OUTDATED: "Outdated / invalidated",
+};
+export const CAL_STATUS_TONE: Record<string, "ok" | "warn" | "bad" | ""> = {
+  UNCALIBRATED: "", PARTIALLY_CALIBRATED: "warn", NEEDS_VALIDATION: "warn", CALIBRATED: "ok", OUTDATED: "bad",
+};
+export type Correction = { sensor: string; mode: string; points: [number, number][]; updated: number | null;
+  status: string; note: string; geom: string };
+export type CalRunRow = {
+  id: number; ts: number; kind: string; sensor: string; reference_m: number | null; n: number;
+  mean_m: number | null; median_m: number | null; stdev_m: number | null; min_m: number | null;
+  max_m: number | null; error_m: number | null; corrected_m: number | null; duration_s: number | null;
+  environment: string | null; lighting: string | null; target_material: string | null; surface: string | null;
+  notes: string | null; result: string | null; raw?: number[];
+};
+export type CalStatus = {
+  sensor: string; name: string; status: string; reason: string; references: number; runs: number;
+  corrected: boolean; updated?: number | null; worst_error_m?: number;
+  correction: Correction | null; last_run: CalRunRow | null; geometry: Record<string, number>;
+};
+export type CalJob = { running: boolean; progress: number; message: string; n: number; sensor?: string;
+  kind?: string; reference_m?: number | null; invalid?: number; run_id?: number | null; raw?: number[];
+  stats?: Record<string, number | null> };
+export type Profile = { name: string; kind: string; id: number; version: number; created: number;
+  note: string; versions: { id: number; version: number; created: number; note: string }[] };
+/** Audio directive from the backend scheduler: play one pattern whenever `play_seq` changes. */
+export type AlertAudio = {
+  play_seq: number; level: number; label: string; interval_ms: number; beep_ms: number;
+  enabled: boolean; volume: number; reason: string; suppressed: boolean;
+};
+export type SideAlert = { side: string; level: number; label: string; raw_level: number;
+  nearest_m: number | null; valid: boolean; changed_t: number };
+export type Alert = {
+  L: number; R: number; S: number; reasons: string[]; monitor?: Monitor | null;
+  level?: number; label?: string; sides?: Record<string, SideAlert>; audio?: AlertAudio;
+  traffic?: { enabled: boolean; escalation: string[]; note: string };
+  thresholds?: Record<string, { warning: number; danger: number; critical: number }>;
+};
 /** One TF-Luna as the app sees it. `m` is only set while the reading is fresh AND valid. */
 export type TFLSensor = {
   id: number; name: string; pos: "L" | "R" | "B"; status: string; fresh: boolean; m: number | null; amp: number | null;
+  /** `m_raw` is the sensor's own reading; `m` has the calibration correction applied (they match when none is). */
+  m_raw: number | null; corrected: boolean; extrapolated: boolean; correction_mode: string;
   age_s: number | null; last_ok_t: number | null; frames_ok: number; frames_bad: number; bytes: number; source: string;
   x: number; y: number; angle: number; yaw_vehicle: number; mount_vehicle: [number, number];
 };
-export type SideState = { level: number; label: string; nearest_m: number | null; source: string | null; lidar_m: number | null; tfl_m: number | null };
+/** `valid: false` means no measurement reached this side at all - not a measured clear road. */
+export type SideState = { level: number; label: string; nearest_m: number | null; source: string | null;
+  lidar_m: number | null; tfl_m: number | null; valid: boolean; sensor: string | null };
 export type Monitor = { sides: Record<"front" | "left" | "right" | "rear", SideState>; overall: number; overall_label: string };
 export type RF = {
   state: string; sensors: TFLSensor[]; monitor: Monitor | null;
   vehicle: { x: number; y: number; front_deg: number; length: number; width: number; calibrated: boolean };
-  thresholds: { danger: number; warning: number; caution: number };
+  thresholds: { warning: number; danger: number; critical: number };
+  per_side?: Record<string, { warning: number; danger: number; critical: number }> | null;
 };
 export const POS_NAME: Record<string, string> = { L: "Left", R: "Right", B: "Rear" };
-export const LEVEL_NAME = ["SAFE", "CAUTION", "WARNING", "DANGER"];
+export const LEVEL_NAME = ["SAFE", "WARNING", "DANGER", "CRITICAL"];
 export const LEVEL_COLOR = ["#8CC79A", "#E5B452", "#E58A52", "#D9644A"];
 /** The saved synthetic (digital-twin) partition of the dataset. Never mixed into the real samples. */
 export type TwinDataset = { version: string; generator: string; mount_height_m: number; objects_requested_per_class: number;
@@ -116,7 +176,7 @@ export function useLiveConnection() {
   const [status, setStatus] = useState<Status | null>(null);
   const [connected, setConnected] = useState(false);
   useEffect(() => {
-    let ws: WebSocket | null = null, retry: number | undefined, alive = true, lastPub = 0, lastRf = 0;
+    let ws: WebSocket | null = null, retry: number | undefined, alive = true, lastPub = 0, lastRf = 0, tablePeriod = 250;
     const open = () => {
       ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`);
       ws.onopen = () => setConnected(true);
@@ -124,10 +184,16 @@ export function useLiveConnection() {
       ws.onmessage = (e) => {
         const m = JSON.parse(e.data);
         if (m.type === "frame") {
-          frameRef.current = m.frame;
+          frameRef.current = m.frame;                 // the canvas always sees every frame (via the ref)
           const now = performance.now();
-          if (now - lastPub > 250) { lastPub = now; setFrame(m.frame); }
-        } else if (m.type === "status") setStatus(m.status);
+          // React re-renders for tables are throttled; the Optimization profile widens that gap on slow
+          // machines. The ref above is untouched, so the drawing and the data are never thinned here.
+          if (now - lastPub > tablePeriod) { lastPub = now; setFrame(m.frame); }
+        } else if (m.type === "status") {
+          setStatus(m.status);
+          const fps = m.status?.optimization?.budget?.fps;
+          if (fps) tablePeriod = Math.max(250, 1000 / fps * 5);
+        }
         else if (m.type === "alert") setAlert(m.alert);
         else if (m.type === "rf") {
           rfRef.current = m.rf;
@@ -178,3 +244,9 @@ export function lidarState(s: Status | null): { label: string; cls: "ok" | "warn
 
 /** Navigation for headers' "NEXT: … →" links. */
 export const NavCtx = createContext<(view: string) => void>(() => {});
+
+/** The app's single audio player, so any view can offer a test button or report that audio is blocked. */
+export type AudioApi = { ready: boolean; blocked: boolean; lastPlayed: number | null;
+  test: (level?: number) => boolean; unlock: () => AudioContext | null };
+export const AudioCtx = createContext<AudioApi | null>(null);
+export const useAudio = () => useContext(AudioCtx);

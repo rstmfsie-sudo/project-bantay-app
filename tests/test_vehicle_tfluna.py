@@ -140,8 +140,11 @@ def test_monitor_levels_sides_and_no_double_counting():
     mon = vehicle.monitor(CFG, [(*left_pt, 2)], {"L": 0.9, "R": 0.4, "B": None})
     s = mon["sides"]
     assert s["left"]["nearest_m"] == pytest.approx(0.8) and s["left"]["source"] == "YDLIDAR"   # one value, not two
-    assert s["left"]["label"] == "WARNING" and s["right"]["label"] == "DANGER" and s["rear"]["label"] == "SAFE"
-    assert mon["overall_label"] == "DANGER"
+    # levels 0..3 are SAFE / WARNING / DANGER / CRITICAL: 0.8 m is inside alert_danger_m (1.0),
+    # 0.4 m is inside alert_critical_m (0.5), and the rear has no measurement at all
+    assert s["left"]["label"] == "DANGER" and s["right"]["label"] == "CRITICAL" and s["rear"]["label"] == "SAFE"
+    assert s["rear"]["valid"] is False and s["left"]["valid"] is True
+    assert mon["overall_label"] == "CRITICAL"
     assert vehicle.monitor(CFG, None, {})["overall"] == 0                         # stale LiDAR: no warnings from it
     bg = vehicle.monitor(CFG, [(*left_pt, 0)], {})                                # static background point ignored
     assert bg["sides"]["left"]["nearest_m"] is None
@@ -150,7 +153,10 @@ def test_monitor_levels_sides_and_no_double_counting():
 def test_engine_alert_uses_monitor_and_simulated_tfluna_is_labelled():
     from backend.engine import Engine
     e = Engine()
+    # a rise to CRITICAL is reported at once; a rise to WARNING needs alert_confirm_n cycles
     a = e.compute_alert(CFG, None, {"L": 0.3, "R": 1.8, "B": 0.9}, 100.0)
+    assert (a["L"], a["R"], a["S"]) == (3, 0, 3)
+    a = e.compute_alert(CFG, None, {"L": 0.3, "R": 1.8, "B": 0.9}, 100.1)
     assert (a["L"], a["R"], a["S"]) == (3, 1, 3)
     e.cfg.update({"source": "simulation", "angle_offset_deg": 90.0})
     e.start()

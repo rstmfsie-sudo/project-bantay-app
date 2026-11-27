@@ -17,6 +17,35 @@ CREATE INDEX IF NOT EXISTS ix_det_ts ON detections(ts);
 CREATE TABLE IF NOT EXISTS samples (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, label TEXT NOT NULL, track_id INTEGER,
   features TEXT NOT NULL, points TEXT NOT NULL, notes TEXT, source TEXT);
+
+-- Alert history: one row per change of the overall level (not one per cycle).
+CREATE TABLE IF NOT EXISTS alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, level INTEGER, label TEXT,
+  side TEXT, nearest_m REAL, sensor TEXT, traffic_mode INTEGER, reasons TEXT, sides TEXT);
+CREATE INDEX IF NOT EXISTS ix_alert_ts ON alerts(ts);
+
+-- Calibration runs AND field tests (kind tells them apart). `raw` keeps every original reading: a
+-- correction is never written back over a measurement.
+CREATE TABLE IF NOT EXISTS calib_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, kind TEXT NOT NULL, sensor TEXT NOT NULL,
+  reference_m REAL, n INTEGER, mean_m REAL, median_m REAL, stdev_m REAL, min_m REAL, max_m REAL,
+  error_m REAL, corrected_m REAL, duration_s REAL, raw TEXT NOT NULL,
+  environment TEXT, lighting TEXT, target_material TEXT, surface TEXT, notes TEXT, result TEXT);
+CREATE INDEX IF NOT EXISTS ix_calib_ts ON calib_runs(ts);
+
+-- Active correction model per TF-Luna. Raw measurements are untouched; this is applied on top.
+-- `geom` is the sensor's mounting fingerprint when the correction was set: if the mounting values change
+-- later, the correction is reported as OUTDATED instead of silently trusted.
+CREATE TABLE IF NOT EXISTS corrections (
+  sensor TEXT PRIMARY KEY, mode TEXT NOT NULL, points TEXT NOT NULL, updated REAL,
+  status TEXT, note TEXT, geom TEXT);
+
+-- Calibration profiles, versioned: saving the same name adds a version, so rollback is just loading an
+-- older version. `data` is the full settings snapshot (JSON).
+CREATE TABLE IF NOT EXISTS profiles (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT, version INTEGER NOT NULL,
+  created REAL NOT NULL, note TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_profile_name ON profiles(name, version);
 """
 DET_COLS = ["id", "ts", "track_id", "category", "method", "confidence", "model_version",
             "distance", "angle", "x", "y", "speed", "length", "n_points", "risk", "range_fused"]
@@ -117,3 +146,112 @@ class DB:
 
     def delete_sample(self, sid):
         self._q("DELETE FROM samples WHERE id = ?", (sid,))
+
+    # ---------------------------------------------------------------- alert history
+    def add_alert(self, ts: float, a: dict):
+        """One row per change of the overall level. Records which side and sensor was nearest."""
+        worst = max(a.get("sides", {}).values(), key=lambda s: (s["level"], -(s["nearest_m"] or 1e9)),
+                    default=None) if a.get("sides") else None
+        mon_side = (a.get("monitor") or {}).get("sides", {}).get(worst["side"]) if worst else None
+        self._q("INSERT INTO alerts (ts, level, label, side, nearest_m, sensor, traffic_mode, reasons, sides) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (ts, a.get("level", a.get("S", 0)), a.get("label", ""), worst["side"] if worst else None,
+                 worst["nearest_m"] if worst else None, (mon_side or {}).get("source"),
+                 int(bool(a.get("traffic", {}).get("enabled"))), json.dumps(a.get("reasons", [])),
+                 json.dumps(a.get("sides", {}))))
+
+    ALERT_COLS = ["id", "ts", "level", "label", "side", "nearest_m", "sensor", "traffic_mode", "reasons"]
+
+    def alerts(self, since=None, min_level=0, limit=500, offset=0):
+        where, args = ["level >= ?"], [min_level]
+        if since is not None:
+            where.append("ts >= ?"); args.append(since)
+        w = "WHERE " + " AND ".join(where)
+        total = self._q(f"SELECT COUNT(*) FROM alerts {w}", args).fetchone()[0]
+        rows = self._q(f"SELECT {','.join(self.ALERT_COLS)} FROM alerts {w} ORDER BY ts DESC LIMIT ? OFFSET ?",
+                       args + [limit, offset]).fetchall()
+        out = [dict(zip(self.ALERT_COLS, r)) for r in rows]
+        for r in out:
+            r["reasons"] = json.loads(r["reasons"] or "[]")
+        return total, out
+
+    def purge_alerts(self, retention_days: int):
+        self._q("DELETE FROM alerts WHERE ts < ?", (time.time() - retention_days * 86400,))
+
+    # ---------------------------------------------------------------- calibration
+    CAL_COLS = ["id", "ts", "kind", "sensor", "reference_m", "n", "mean_m", "median_m", "stdev_m", "min_m",
+                "max_m", "error_m", "corrected_m", "duration_s", "environment", "lighting",
+                "target_material", "surface", "notes", "result"]
+
+    def add_calib_run(self, row: dict) -> int:
+        cols = self.CAL_COLS[1:] + ["raw"]
+        vals = [row.get(k) for k in self.CAL_COLS[1:]] + [json.dumps(row.get("raw", []))]
+        return self._q(f"INSERT INTO calib_runs ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                       vals).lastrowid
+
+    def calib_runs(self, kind=None, sensor=None, limit=500, with_raw=False):
+        where, args = [], []
+        for col, v in (("kind", kind), ("sensor", sensor)):
+            if v:
+                where.append(f"{col} = ?"); args.append(v)
+        w = f"WHERE {' AND '.join(where)}" if where else ""
+        cols = self.CAL_COLS + (["raw"] if with_raw else [])
+        rows = self._q(f"SELECT {','.join(cols)} FROM calib_runs {w} ORDER BY ts DESC LIMIT ?",
+                       args + [limit]).fetchall()
+        out = [dict(zip(cols, r)) for r in rows]
+        for r in out:
+            if with_raw:
+                r["raw"] = json.loads(r["raw"])
+        return out
+
+    def delete_calib_run(self, rid: int):
+        self._q("DELETE FROM calib_runs WHERE id = ?", (rid,))
+
+    # ---------------------------------------------------------------- corrections
+    def set_correction(self, sensor: str, mode: str, points: list, status: str, note="", geom=""):
+        self._q("INSERT INTO corrections (sensor, mode, points, updated, status, note, geom) "
+                "VALUES (?,?,?,?,?,?,?) "
+                "ON CONFLICT(sensor) DO UPDATE SET mode=excluded.mode, points=excluded.points, "
+                "updated=excluded.updated, status=excluded.status, note=excluded.note, geom=excluded.geom",
+                (sensor, mode, json.dumps(points), time.time(), status, note, geom))
+
+    def corrections(self) -> dict:
+        rows = self._q("SELECT sensor, mode, points, updated, status, note, geom FROM corrections").fetchall()
+        return {r[0]: {"sensor": r[0], "mode": r[1], "points": json.loads(r[2]), "updated": r[3],
+                       "status": r[4], "note": r[5], "geom": r[6]} for r in rows}
+
+    def delete_correction(self, sensor: str):
+        self._q("DELETE FROM corrections WHERE sensor = ?", (sensor,))
+
+    # ---------------------------------------------------------------- profiles
+    def save_profile(self, name: str, kind: str, data: dict, note="") -> dict:
+        v = (self._q("SELECT MAX(version) FROM profiles WHERE name = ?", (name,)).fetchone()[0] or 0) + 1
+        pid = self._q("INSERT INTO profiles (name, kind, version, created, note, data) VALUES (?,?,?,?,?,?)",
+                      (name, kind, v, time.time(), note, json.dumps(data))).lastrowid
+        return {"id": pid, "name": name, "kind": kind, "version": v}
+
+    def profiles(self) -> list:
+        """Newest version of each profile, with the version list for rollback."""
+        rows = self._q("SELECT id, name, kind, version, created, note FROM profiles "
+                       "ORDER BY name, version DESC").fetchall()
+        out: dict[str, dict] = {}
+        for pid, name, kind, ver, created, note in rows:
+            p = out.setdefault(name, {"name": name, "kind": kind, "id": pid, "version": ver,
+                                      "created": created, "note": note, "versions": []})
+            p["versions"].append({"id": pid, "version": ver, "created": created, "note": note})
+        return list(out.values())
+
+    def profile(self, pid: int) -> dict | None:
+        r = self._q("SELECT id, name, kind, version, created, note, data FROM profiles WHERE id = ?",
+                    (pid,)).fetchone()
+        if not r:
+            return None
+        return {"id": r[0], "name": r[1], "kind": r[2], "version": r[3], "created": r[4], "note": r[5],
+                "data": json.loads(r[6])}
+
+    def latest_profile(self, name: str) -> dict | None:
+        r = self._q("SELECT id FROM profiles WHERE name = ? ORDER BY version DESC LIMIT 1", (name,)).fetchone()
+        return self.profile(r[0]) if r else None
+
+    def delete_profile(self, name: str):
+        self._q("DELETE FROM profiles WHERE name = ?", (name,))

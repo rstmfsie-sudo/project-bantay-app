@@ -19,6 +19,7 @@ CONFIG_FILE = DATA / "config.json"
 DEFAULTS = {
     # acquisition
     "source": "serial",           # serial | replay | simulation (digital twin, no LiDAR needed)
+    "lidar_enabled": True,        # Hardware tab Connect/Disconnect: False releases the serial port
     "port": "auto",
     "baud": 230400,                # T-mini Plus manual / SDK Dataset.md
     "replay_file": "",
@@ -71,15 +72,36 @@ DEFAULTS = {
     "tfl_B_x_m": -1.0,             # SENSOR 3 TF-Luna Rear: at the back, looking backwards
     "tfl_B_y_m": 0.0,
     "tfl_B_yaw_deg": 180.0,
-    # obstacle-monitoring thresholds: clearance from the vehicle body (m). Research values, NOT certified limits.
-    "prox_danger_m": 0.5,
-    "prox_warning_m": 1.0,
-    "prox_caution_m": 2.0,
+    # PROXIMITY ALERT THRESHOLDS: clearance from the vehicle body (m), outer edge of each level.
+    # Research values, NOT certified vehicle-safety limits. Levels: SAFE / WARNING / DANGER / CRITICAL.
+    "alert_warning_m": 2.0,
+    "alert_danger_m": 1.0,
+    "alert_critical_m": 0.5,
+    # per-side overrides (front/left/right/rear); 0 = inherit the global value above
+    "alert_per_side": False,
+    "alert_front_warning_m": 0.0, "alert_front_danger_m": 0.0, "alert_front_critical_m": 0.0,
+    "alert_left_warning_m": 0.0, "alert_left_danger_m": 0.0, "alert_left_critical_m": 0.0,
+    "alert_right_warning_m": 0.0, "alert_right_danger_m": 0.0, "alert_right_critical_m": 0.0,
+    "alert_rear_warning_m": 0.0, "alert_rear_danger_m": 0.0, "alert_rear_critical_m": 0.0,
+    # hysteresis and temporal filtering (anti-flicker; a rise to CRITICAL is never delayed)
+    "alert_hysteresis_m": 0.15,    # must clear a threshold by this much before the level drops
+    "alert_confirm_n": 2,          # cycles (10 Hz) a higher level must persist before it is reported
+    "alert_release_s": 1.0,        # seconds a lower level must persist before the level drops
     "fusion_tol_m": 0.30,          # LiDAR vs TF-Luna distance agreement for a fused object
     # alerts
-    "alert_sound": True,           # soft chime in the app
+    "alert_sound": True,           # audible warning in the app
     "alert_volume": 0.3,           # 0..1 (kept quiet: max gain is low)
     "alert_light": True,           # gentle glow in the app
+    "alert_beep_ms": 90,           # length of one beep
+    "alert_interval_warning_ms": 1500,   # gap between repeats per level (0 = play once per change)
+    "alert_interval_danger_ms": 600,
+    "alert_interval_critical_ms": 180,
+    # TRAFFIC MODE: manual only - the app has no speed, GPS, encoder or IMU input, so it cannot know the
+    # vehicle is stationary. It holds back REPEATS of stable non-critical warnings; CRITICAL is never held.
+    "traffic_mode": False,
+    "alert_approach_mps": 0.30,    # a side closing at least this fast breaks a Traffic Mode hold
+    # OPTIMIZATION MODE: affects visualization and optional analytics only, never acquisition or alerts.
+    "opt_profile": "auto",         # auto | performance | balanced | quality
     "mount_height_m": 0.6,         # height of the scan plane above the road (digital twin)
     # storage
     "log_interval_s": 1.0,         # one detection row per confirmed track per interval
@@ -90,13 +112,29 @@ DEFAULTS = {
 }
 
 
+# Settings renamed in the 1.1 upgrade. The alert levels were renamed SAFE/WARNING/DANGER/CRITICAL, so the
+# old innermost threshold (prox_danger_m) is now the CRITICAL one. The user's own measured numbers are kept.
+RENAMED = {"prox_danger_m": "alert_critical_m", "prox_warning_m": "alert_danger_m",
+           "prox_caution_m": "alert_warning_m"}
+
+
+def migrate(stored: dict) -> dict:
+    """Carry values of renamed settings over to their new keys (a new key already present wins)."""
+    out = dict(stored)
+    for old, new in RENAMED.items():
+        if old in out and new not in out:
+            out[new] = out[old]
+    return out
+
+
 class Config:
     def __init__(self):
         self._lock = threading.Lock()
         self.data = dict(DEFAULTS)
         if CONFIG_FILE.exists():
             try:
-                self.data.update({k: v for k, v in json.loads(CONFIG_FILE.read_text()).items() if k in DEFAULTS})
+                stored = migrate(json.loads(CONFIG_FILE.read_text()))
+                self.data.update({k: v for k, v in stored.items() if k in DEFAULTS})
             except (OSError, ValueError):
                 pass
 

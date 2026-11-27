@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import calibration
 from .classify import CATEGORIES, ML_FEATURES
 from .config import DATA, ROOT
 from .engine import Engine
@@ -54,12 +55,16 @@ def patch_config(patch: dict):
         raise HTTPException(400, "source must be serial, replay or simulation")
     if "classifier" in patch and patch["classifier"] not in ("rules", "ml", "nn"):
         raise HTTPException(400, "classifier must be rules, ml or nn")
+    if "opt_profile" in patch and patch["opt_profile"] not in ("auto", "performance", "balanced", "quality"):
+        raise HTTPException(400, "opt_profile must be auto, performance, balanced or quality")
     try:
         cfg = engine.cfg.update(patch)
     except (KeyError, ValueError, TypeError) as e:
         raise HTTPException(400, f"Invalid setting: {e}")
-    if {"source", "port", "baud"} & patch.keys():
+    if {"source", "port", "baud", "lidar_enabled"} & patch.keys():
         engine.driver.restart()
+    if {"rf_enabled", "rf_port"} & patch.keys():
+        engine.rf.reconnect()     # release the current port; the link thread reopens per the new settings
     if {"source", "replay_file"} & patch.keys():
         engine.replay.play()
     return cfg
@@ -69,6 +74,50 @@ def patch_config(patch: dict):
 def reconnect():
     engine.driver.restart()
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- hardware connect / disconnect
+@app.post("/api/lidar/connect")
+def lidar_connect(body: dict | None = None):
+    """Open (or reopen) the YDLIDAR port. `port` is optional; "auto" picks the only non-Pico port."""
+    patch = {"lidar_enabled": True}
+    if body and body.get("port"):
+        patch["port"] = str(body["port"])
+    engine.cfg.update(patch)
+    engine.driver.restart()
+    return engine.status()["lidar"]
+
+
+@app.post("/api/lidar/disconnect")
+def lidar_disconnect():
+    """Release the YDLIDAR serial port without stopping the app. Detection of the TF-Lunas keeps running."""
+    engine.cfg.update({"lidar_enabled": False})
+    engine.driver.restart()
+    return engine.status()["lidar"]
+
+
+@app.post("/api/pico/connect")
+def pico_connect(body: dict | None = None):
+    patch = {"rf_enabled": True}
+    if body and body.get("port"):
+        patch["rf_port"] = str(body["port"])
+    engine.cfg.update(patch)
+    engine.rf.reconnect()
+    return {**engine.rf.status.__dict__, "sensors": engine.rf.views()}
+
+
+@app.post("/api/pico/disconnect")
+def pico_disconnect():
+    """Release the Pico's USB serial port. All three TF-Lunas share it, so all three go offline."""
+    engine.cfg.update({"rf_enabled": False})
+    engine.rf.reconnect()
+    return {**engine.rf.status.__dict__, "sensors": engine.rf.views()}
+
+
+@app.post("/api/pico/reconnect")
+def pico_reconnect():
+    engine.rf.reconnect()
+    return {"ok": True, "note": "Port closed; the link thread reopens it within a second."}
 
 
 class Freq(BaseModel):
@@ -140,6 +189,154 @@ def detections_csv(since: float | None = None, until: float | None = None, categ
 def stats(hours: float = 24):
     bucket = 60 if hours <= 2 else 600 if hours <= 48 else 3600
     return engine.db.stats(time.time() - hours * 3600, bucket) | {"bucket_s": bucket}
+
+
+@app.get("/api/alerts")
+def alert_history(since: float | None = None, min_level: int = 0, limit: int = 200, offset: int = 0):
+    total, rows = engine.db.alerts(since, min_level, min(limit, 5000), offset)
+    return {"total": total, "rows": rows}
+
+
+@app.get("/api/alerts.csv")
+def alerts_csv(since: float | None = None, min_level: int = 0):
+    _, rows = engine.db.alerts(since, min_level, 10**7, 0)
+    for r in rows:
+        r["reasons"] = "; ".join(r["reasons"])
+    return csv_response(rows, engine.db.ALERT_COLS, "bantay-alerts.csv")
+
+
+# ---------------------------------------------------------------- calibration
+@app.get("/api/calibration")
+def calibration_status():
+    return {"sensors": engine.calibration_status(), "job": {k: v for k, v in engine.cal_job.items()},
+            "modes": list(calibration.MODES), "validate_tol_m": calibration.VALIDATE_TOL_M}
+
+
+class CalRun(BaseModel):
+    sensor: str                       # L | R | B
+    kind: str = "calibration"         # calibration | field_test
+    reference_m: float | None = None  # the measured, known distance to the target
+    duration_s: float = 10.0
+    environment: str = ""             # indoor | outdoor | other (free text, stored as metadata)
+    lighting: str = ""
+    target_material: str = ""
+    surface: str = ""
+    notes: str = ""
+    result: str = ""
+
+
+@app.post("/api/calibration/collect")
+def calibration_collect(b: CalRun):
+    if b.kind not in ("calibration", "field_test"):
+        raise HTTPException(400, "kind must be calibration or field_test")
+    try:
+        return engine.start_calibration(b.sensor, b.reference_m, b.duration_s, b.kind,
+                                        b.model_dump(exclude={"sensor", "kind", "reference_m", "duration_s"}))
+    except ValueError as e:
+        raise HTTPException(409 if "already running" in str(e) else 400, str(e))
+
+
+@app.get("/api/calibration/runs")
+def calibration_runs(kind: str | None = None, sensor: str | None = None, raw: bool = False, limit: int = 200):
+    return engine.db.calib_runs(kind, sensor, min(limit, 2000), with_raw=raw)
+
+
+@app.get("/api/calibration/runs.csv")
+def calibration_runs_csv(kind: str | None = None, sensor: str | None = None):
+    rows = engine.db.calib_runs(kind, sensor, 10**6)
+    return csv_response(rows, engine.db.CAL_COLS, "bantay-calibration.csv")
+
+
+@app.delete("/api/calibration/runs/{rid}")
+def delete_calibration_run(rid: int):
+    engine.db.delete_calib_run(rid)
+    return {"ok": True}
+
+
+class Correction(BaseModel):
+    sensor: str
+    mode: str = "piecewise"                      # none | offset | piecewise
+    points: list[list[float]] | None = None      # [[measured_m, reference_m], ...]; default: recorded runs
+
+
+@app.post("/api/calibration/correction")
+def set_correction(c: Correction):
+    try:
+        return engine.apply_correction(c.sensor, c.mode, c.points)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/calibration/correction/{sensor}")
+def clear_correction(sensor: str):
+    if sensor not in ("L", "R", "B"):
+        raise HTTPException(400, "sensor must be L, R or B")
+    return engine.clear_correction(sensor)
+
+
+# ---------------------------------------------------------------- calibration profiles
+PROFILE_KINDS = ("indoor", "outdoor", "controlled", "field", "custom")
+
+
+class ProfileSave(BaseModel):
+    name: str
+    kind: str = "custom"
+    note: str = ""
+
+
+@app.get("/api/profiles")
+def list_profiles():
+    return {"profiles": engine.db.profiles(), "kinds": list(PROFILE_KINDS),
+            "current": engine.profile_snapshot()}
+
+
+@app.post("/api/profiles")
+def save_profile(b: ProfileSave):
+    """Saving an existing name adds a new VERSION, so an earlier version can always be restored."""
+    if not b.name.strip():
+        raise HTTPException(400, "name is required")
+    if b.kind not in PROFILE_KINDS:
+        raise HTTPException(400, f"kind must be one of {PROFILE_KINDS}")
+    return engine.db.save_profile(b.name.strip(), b.kind, engine.profile_snapshot(), b.note)
+
+
+@app.post("/api/profiles/{pid}/load")
+def load_profile(pid: int):
+    """Load one stored version. The version being replaced is saved first, so Undo is always possible."""
+    p = engine.db.profile(pid)
+    if not p:
+        raise HTTPException(404, "No such profile version")
+    engine.db.save_profile("Before load", "custom", engine.profile_snapshot(),
+                           f"automatic backup before loading {p['name']} v{p['version']}")
+    engine.apply_profile(p["data"])
+    return {"ok": True, "loaded": {"name": p["name"], "version": p["version"]},
+            "rollback": "A 'Before load' version was saved automatically."}
+
+
+@app.get("/api/profiles/{pid}/export.json")
+def export_profile(pid: int):
+    p = engine.db.profile(pid)
+    if not p:
+        raise HTTPException(404, "No such profile version")
+    body = json.dumps(p, indent=2)
+    return StreamingResponse(iter([body]), media_type="application/json",
+                             headers={"Content-Disposition": f'attachment; filename="bantay-profile-{p["name"]}.json"'})
+
+
+@app.post("/api/profiles/import")
+def import_profile(body: dict):
+    """Import an exported profile file. It is stored as a new version; nothing is applied until loaded."""
+    data = body.get("data") or body
+    name = (body.get("name") or data.get("name") or "Imported").strip()
+    if not isinstance(data, dict) or "settings" not in data:
+        raise HTTPException(400, "Not a profile export: no 'settings' section")
+    return engine.db.save_profile(name, body.get("kind", "custom"), data, "imported")
+
+
+@app.delete("/api/profiles/{name}")
+def delete_profile(name: str):
+    engine.db.delete_profile(name)
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- dataset
