@@ -9,7 +9,8 @@ After ANY change to `backend/`, `frontend/src/`, `bantay_server.py`, `desktop/` 
 1. `.venv\Scripts\python -m pytest tests`: all must pass.
 2. Close the running app (it holds COM6 and port 8765; also stop any `bantay-server.exe`).
 3. `powershell -ExecutionPolicy Bypass -File build_app.ps1` (frontend + server + installer, 10+ minutes).
-4. Install it: `& "app\installer\PROJECT-BANTAY-Setup-<version>.exe" /S`.
+4. Install it: `& "app\installer\<version>\PROJECT-BANTAY-Setup-<version>.exe" /S`.
+   Each build keeps its own folder under `app\installer\<version>\`, so an older installer is never replaced.
 5. Launch from the desktop icon and check `http://127.0.0.1:8765/api/status` shows the lidar scanning.
 For a public release, bump `desktop/package.json` version and attach the installer to a GitHub Release
 (it is too big for git).

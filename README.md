@@ -14,7 +14,9 @@ The app opens in its own frameless window. Closing the window stops the lidar mo
 Plug the YDLIDAR in before or after starting; it is found automatically (Windows installs the CP2102 driver).
 
 - Your data (database, recordings, models, settings, log): `%LOCALAPPDATA%\BANTAY LiDAR` (kept on uninstall/upgrade)
-- Build the installer: `powershell -ExecutionPolicy Bypass -File build_app.ps1` → `app\installer\`.
+- Build the installer: `powershell -ExecutionPolicy Bypass -File build_app.ps1` →
+  `app\installer\<version>\PROJECT-BANTAY-Setup-<version>.exe`. The version comes from `desktop/package.json`, and
+  each build keeps its own folder, so building a new version never replaces an earlier installer.
   It is an Electron shell (`desktop/`) around the Python server (`bantay_server.py`, PyInstaller).
 
 ## Run from source (developer / browser mode)
