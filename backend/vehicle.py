@@ -16,7 +16,7 @@ import math
 # The four alert levels and the hysteresis/filtering live in alerting.py; this module only MEASURES.
 from .alerting import LEVELS, SIDES, raw_level
 TFL_SIDE = {"L": "left", "R": "right", "B": "rear"}
-TFL_NAMES = {"L": "TF-Luna Left", "R": "TF-Luna Right", "B": "TF-Luna Rear"}
+TFL_NAMES = {"L": "TF-Luna Left", "R": "TF-Luna Right", "B": "TF-Luna Rear"}   # keep equal to rangefinders.SENSORS
 
 
 def _rot(x, y, deg):
@@ -31,6 +31,11 @@ def to_plot(vx, vy, cfg):
 def to_vehicle(px, py, cfg):
     x, y = _rot(px, py, -cfg["angle_offset_deg"])
     return x + cfg["lidar_mount_x_m"], y + cfg["lidar_mount_y_m"]
+
+
+def velocity_to_vehicle(pvx, pvy, cfg):
+    """Rotate a VELOCITY from the plot frame to the vehicle frame: direction only, no mount offset."""
+    return _rot(pvx, pvy, -cfg["angle_offset_deg"])
 
 
 def sensor_geometry(cfg) -> dict:

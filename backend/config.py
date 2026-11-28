@@ -63,10 +63,10 @@ DEFAULTS = {
     "vehicle_width_m": 0.75,
     "lidar_mount_x_m": 0.0,        # where the YDLIDAR sits on the vehicle
     "lidar_mount_y_m": 0.0,
-    "tfl_L_x_m": 0.0,              # SENSOR 1 TF-Luna Left: on the left side, looking left
+    "tfl_L_x_m": 0.0,              # TF-Luna Left (SENSOR 2, UART1): on the left side, looking left
     "tfl_L_y_m": 0.38,
     "tfl_L_yaw_deg": 90.0,
-    "tfl_R_x_m": 0.0,              # SENSOR 2 TF-Luna Right: on the right side, looking right
+    "tfl_R_x_m": 0.0,              # TF-Luna Right (SENSOR 1, UART0): on the right side, looking right
     "tfl_R_y_m": -0.38,
     "tfl_R_yaw_deg": -90.0,
     "tfl_B_x_m": -1.0,             # SENSOR 3 TF-Luna Rear: at the back, looking backwards
@@ -100,6 +100,41 @@ DEFAULTS = {
     # vehicle is stationary. It holds back REPEATS of stable non-critical warnings; CRITICAL is never held.
     "traffic_mode": False,
     "alert_approach_mps": 0.30,    # a side closing at least this fast breaks a Traffic Mode hold
+    # CLOSING SPEED (backend/motion.py). A range finder measures a RADIAL range rate along one beam; it is
+    # not an object's velocity, and every estimate here may come back unavailable instead of guessing.
+    "motion_window_s": 0.6,        # length of the estimation window
+    "motion_min_samples": 4,       # fewer samples in the window than this: no estimate at all
+    "motion_max_gap_s": 0.3,       # a longer gap between two readings breaks the window
+    "motion_jump_m": 0.8,          # a bigger step in one cycle means a DIFFERENT target, not movement
+    "motion_stale_s": 0.5,         # readings older than this are discarded
+    "motion_stationary_mps": 0.15, # |closing speed| below this reads as stationary
+    "motion_outlier_k": 4.0,       # drop samples more than k x median deviation from the window median
+    "motion_max_rms_m": 0.25,      # fit residual above this: readings too noisy for an estimate
+    "ttc_min_closing_mps": 0.20,   # below this closing speed a time to collision is meaningless
+    "ttc_max_s": 30.0,             # longer than this is reported as unavailable, not as a long TTC
+    "motion_passing_m": 4.0,       # sideways movement nearer than this reads as passing, further as parallel
+    "motion_corridor_m": 0.5,      # margin around the vehicle body for the path-conflict test
+    "motion_lookahead_s": 3.0,     # how far a measured velocity is projected forward for that test
+    # INDICATOR LAMPS (backend/indicators.py). Two 22 mm metal indicators, soldered to the Pico and NOT yet
+    # electrically verified or lit. Outputs stay off until the researcher measures the lamp current and
+    # enables them; the firmware ships with its own OUTPUTS_ENABLED = False as well.
+    "ind_outputs_enabled": False,
+    "ind_electrical_verified": False,   # set only after the lamp current at 3.3 V has been MEASURED
+    "ind_blink_warning_ms": 500,        # yellow blink half-period (0 = steady)
+    "ind_blink_danger_ms": 0,           # red steady at DANGER
+    "ind_blink_critical_ms": 100,       # rapid red at CRITICAL
+    "ind_rear_mode": "alternate",       # rear warning across both lamps: both | alternate | off
+    "ind_status_left_red": "TEST_PENDING",      # WIRED | SOLDERED | TEST_PENDING | TESTED | FAULT | UNAVAILABLE
+    "ind_status_left_yellow": "TEST_PENDING",
+    "ind_status_left_green": "TEST_PENDING",
+    "ind_status_right_red": "TEST_PENDING",
+    "ind_status_right_yellow": "TEST_PENDING",
+    "ind_status_right_green": "TEST_PENDING",
+    # MOVEMENT MODEL (backend/motionnet.py, PyTorch). Off by default: on simulated data the deterministic
+    # baseline is as good or better, and there are no real movement labels yet. Even when on, it only fills
+    # in where the deterministic estimate is UNCERTAIN, and it can never lower a warning.
+    "motion_model_enabled": False,
+    "motion_model_min_conf": 0.6,
     # OPTIMIZATION MODE: affects visualization and optional analytics only, never acquisition or alerts.
     "opt_profile": "auto",         # auto | performance | balanced | quality
     "mount_height_m": 0.6,         # height of the scan plane above the road (digital twin)

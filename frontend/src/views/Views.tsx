@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, fmt, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, OPT_PROFILES, POS_NAME, RF, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
+import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, fmt, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
 import type { ViewProps } from "../App";
 import Iso3D, { Beam, Prim, roundedRect } from "../Iso3D";
 import { tfLuna } from "../sensors3d";
@@ -34,8 +34,13 @@ export function ModeBar({ status }: { status: Status | null }) {
     finally { setBusy(false); }
   };
   if (!status) return null;
+  const risk = status.alert?.risk;
+  const held = status.alert?.traffic?.holding;
   return (
     <>
+      {risk && <span className="chip" title={`${risk.note} Worst side: ${risk.worst_side}.`}>
+        <span className={`dot ${RISK_TONE[risk.overall] ?? ""}`} />risk {risk.overall}
+        {held ? " · sound held" : ""}</span>}
       <button className={`btn sm ${status.traffic_mode ? "primary" : ""}`} disabled={busy}
         title="Stop-and-go traffic: repeats of stable WARNING/DANGER beeps are held back. CRITICAL is never held, and no measurement changes."
         onClick={() => patch({ traffic_mode: !status.traffic_mode })}>
@@ -572,6 +577,165 @@ export function SyntheticDatasetCard() {
   );
 }
 
+/** The PyTorch movement model: its real numbers, its baseline, and what it is allowed to do. */
+export function MotionModelCard({ cfg, patch }: { cfg: Config | null; patch: (p: Config) => void }) {
+  const toast = useToast();
+  const [m, setM] = useState<MotionModel | null>(null);
+  const [perClass, setPerClass] = useState(30);
+  const [epochs, setEpochs] = useState(60);
+  const refresh = useCallback(async () => setM(await api<MotionModel>("/api/motion-model")), []);
+  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    if (!m?.job?.running) return;
+    const h = setInterval(refresh, 700);
+    return () => clearInterval(h);
+  }, [m?.job?.running, refresh]);
+  const train = async () => {
+    try {
+      await api("/api/motion-model/train", { method: "POST", json: { objects_per_class: perClass, epochs, height_m: Number(cfg?.mount_height_m ?? 0.6) } });
+      refresh();
+      toast({ title: "Training the movement model", body: "Simulated movement from the digital twin. This takes a few minutes.", kind: "ok" });
+    } catch (e) { toast({ title: "Could not start", body: (e as Error).message, kind: "bad" }); }
+  };
+  const ev = m?.evaluation, bl = m?.baseline, rec = m?.recommendation;
+  const tone = m?.status === "VALIDATED" ? "ok" : m?.status === "EXPERIMENTAL" || m?.status === "TRAINED" ? "warn" : "";
+  return (
+    <div className="card">
+      <div className="spread"><h3>Movement model (PyTorch GRU)</h3>
+        <span className="chip"><span className={`dot ${tone}`} />{m?.status ?? "—"}</span></div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Answers <b>what an object is doing</b> — stationary, approaching, moving away, passing, parallel,
+        crossing — from a short window of its measured track. One distance cannot tell you that; movement
+        needs time. {m?.torch === false && <b>PyTorch is not installed, so this model is unavailable and the app runs without it.</b>}
+      </p>
+      <div className="note" style={{ fontSize: 12, marginBottom: 10 }}>
+        Your database holds <b>no real movement labels</b>, so the only training data is simulated by the
+        digital twin. Any accuracy below is accuracy on simulated objects and says nothing about the real
+        road. {m?.used_for}
+      </div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <label className="row" style={{ cursor: "pointer" }}>
+          <input type="checkbox" checked={!!cfg?.motion_model_enabled} disabled={!m?.torch}
+            onChange={(e) => patch({ motion_model_enabled: e.target.checked })} />
+          Use it live (fills in an undetermined movement state only)</label>
+        <label className="field">Simulated objects per class<input type="number" min={5} max={200} value={perClass}
+          onChange={(e) => setPerClass(Number(e.target.value))} style={{ width: 80 }} /></label>
+        <label className="field">Epochs<input type="number" min={5} max={400} value={epochs}
+          onChange={(e) => setEpochs(Number(e.target.value))} style={{ width: 70 }} /></label>
+        <button className="btn primary" style={{ alignSelf: "end" }} disabled={!m?.torch || m?.job?.running} onClick={train}>
+          {m?.job?.running ? `${m.job.phase}… ${Math.round((m.job.progress ?? 0) * 100)} %` : "Train on simulated movement"}</button>
+      </div>
+      {m?.job && m.job.message !== "idle" && <div className="faint" style={{ fontSize: 11.5, marginBottom: 8 }}>{m.job.message}</div>}
+      {ev && <>
+        <div className="kv" style={{ fontSize: 12 }}>
+          <span>Version</span><span className="mono">{m?.version}</span>
+          <span>Trained on</span><span>{m?.training_data === "twin" ? "simulated digital-twin movement only" : m?.training_data} · method {m?.method}</span>
+          <span>Accuracy (held-out simulated objects)</span><span className="mono">{ev.accuracy != null ? `${(ev.accuracy * 100).toFixed(1)} %` : "—"} on {ev.n} windows</span>
+          <span>Non-ML baseline</span><span className="mono">{bl?.accuracy != null ? `${(bl.accuracy * 100).toFixed(1)} %` : "—"}</span>
+          <span>APPROACHING recall · model / baseline</span><span className="mono">
+            {ev.approaching_recall != null ? `${(ev.approaching_recall * 100).toFixed(0)} %` : "—"} / {bl?.approaching_recall != null ? `${(bl.approaching_recall * 100).toFixed(0)} %` : "—"}</span>
+          <span>Missed approaching objects</span><span className="mono">{ev.per_class?.APPROACHING?.false_negatives ?? "—"} of {ev.per_class?.APPROACHING?.support ?? "—"}</span>
+          <span>Inference</span><span className="mono">{m?.inference ? `${m.inference.ms_per_sample.toFixed(3)} ms per window on ${m.inference.device}` : "—"}</span>
+          <span>Model size / checksum</span><span className="mono">{m?.model_bytes ? `${(m.model_bytes / 1024).toFixed(0)} kB` : "—"} · {m?.checksum ?? "—"}</span>
+          <span>Validated</span><span>{m?.validated ? "yes, by the researcher" : "no — never set by training"}</span>
+        </div>
+        {rec && <div className="note" style={{ marginTop: 10, fontSize: 12 }}>
+          <b>{rec.use_model ? "The model beats the baseline here." : "The baseline is as good or better."}</b> {rec.why}</div>}
+        {!!m?.balance?.warning && <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>
+          Class balance: {Object.entries(m.balance.counts).map(([k, v]) => `${k} ${v}`).join(" · ")}. {m.balance.warning}</div>}
+        <details style={{ marginTop: 10 }}><summary className="muted" style={{ cursor: "pointer" }}>Confusion matrix (rows = truth)</summary>
+          <table className="t" style={{ marginTop: 8 }}>
+            <thead><tr><th></th>{ev.labels.map((l) => <th key={l}>{l}</th>)}</tr></thead>
+            <tbody>{ev.confusion_matrix.map((row, i) => (
+              <tr key={i}><td><b>{ev.labels[i]}</b></td>{row.map((n, j) => (
+                <td key={j} className="mono" style={{ fontWeight: i === j ? 700 : 400 }}>{n}</td>))}</tr>))}</tbody></table>
+          <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>{ev.note}</div>
+        </details>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{m?.note}</div>
+      </>}
+      {!ev && m?.status === "NOT_TRAINED" && <div className="faint" style={{ fontSize: 12 }}>
+        Not trained yet. Nothing claims a movement state from a model until you train one.</div>}
+    </div>
+  );
+}
+
+/** Field observations: the measurement, what you saw, and what a model guessed, kept in separate columns. */
+export function ObservationsCard() {
+  const { status: s } = useLive();
+  const toast = useToast();
+  const [rows, setRows] = useState<Observation[]>([]);
+  const [side, setSide] = useState("left");
+  const [f, setF] = useState<Record<string, string>>({ actual_target: "", actual_motion: "", actual_distance_m: "", actual_behaviour: "", environment: "", lighting: "", weather: "", quality: "usable", notes: "" });
+  const refresh = useCallback(async () => {
+    const r = await api<{ observations: Observation[] }>("/api/observations");
+    setRows(r.observations);
+  }, []);
+  useEffect(() => { refresh(); }, [refresh]);
+  const set = (k: string, v: string) => setF((x) => ({ ...x, [k]: v }));
+  const capture = async () => {
+    const body: Record<string, string | number | null> = { side };
+    for (const [k, v] of Object.entries(f)) if (v !== "") body[k] = k === "actual_distance_m" ? Number(v) : v;
+    try {
+      await api("/api/observations", { method: "POST", json: body });
+      await refresh();
+      toast({ title: "Observation recorded", body: "The live measurement was stored with your notes.", kind: "ok" });
+    } catch (e) { toast({ title: "Not recorded", body: (e as Error).message, kind: "bad" }); }
+  };
+  const live = s?.alert?.risk?.sides?.[side];
+  return (
+    <div className="card">
+      <div className="spread"><h3>Field observations</h3><span className="chip">{rows.length} recorded</span></div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Press capture while something is beside the vehicle. The app stores what the sensors measured and what
+        it derived, and keeps your own answers in separate columns. A model's guess is stored too, clearly as a
+        guess: <b>a prediction is never ground truth</b>. Measured values cannot be edited afterwards.
+      </p>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <label className="field">Side<select value={side} onChange={(e) => setSide(e.target.value)}>
+          {["front", "left", "right", "rear"].map((x) => <option key={x} value={x}>{x}</option>)}</select></label>
+        <label className="field">What it actually is<input value={f.actual_target} placeholder="parked car, wall, person…" onChange={(e) => set("actual_target", e.target.value)} /></label>
+        <label className="field">What it was actually doing<select value={f.actual_motion} onChange={(e) => set("actual_motion", e.target.value)}>
+          <option value="">(not recorded)</option>
+          {["STATIONARY", "APPROACHING", "RECEDING", "PASSING", "PARALLEL", "CROSSING", "UNKNOWN"].map((x) => <option key={x} value={x}>{x}</option>)}</select></label>
+        <label className="field">Tape-measured distance (m)<input type="number" step="0.01" value={f.actual_distance_m} onChange={(e) => set("actual_distance_m", e.target.value)} style={{ width: 110 }} /></label>
+      </div>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <label className="field">Environment<input value={f.environment} placeholder="roadside, car park…" onChange={(e) => set("environment", e.target.value)} /></label>
+        <label className="field">Lighting<input value={f.lighting} placeholder="daylight, dusk…" onChange={(e) => set("lighting", e.target.value)} /></label>
+        <label className="field">Weather<input value={f.weather} placeholder="dry, rain…" onChange={(e) => set("weather", e.target.value)} /></label>
+        <label className="field">Data quality<select value={f.quality} onChange={(e) => set("quality", e.target.value)}>
+          {["good", "usable", "poor", "unusable"].map((x) => <option key={x} value={x}>{x}</option>)}</select></label>
+      </div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <label className="field" style={{ flex: 1 }}>Notes<input value={f.notes} placeholder="what happened, anything odd" onChange={(e) => set("notes", e.target.value)} /></label>
+        <button className="btn primary" style={{ alignSelf: "end" }} onClick={capture}>Capture this moment</button>
+        <a className="btn" style={{ alignSelf: "end" }} href="/api/observations.csv">Export CSV</a>
+      </div>
+      <div className="faint" style={{ fontSize: 11.5, marginBottom: 10 }}>
+        Right now on the <b>{side}</b> side: {live?.risk ?? "—"}{live?.closing_mps != null ? ` · closing ${live.closing_mps.toFixed(2)} m/s` : " · closing speed unavailable"}
+        {live?.motion ? ` · ${MOTION_LABEL[live.motion] ?? live.motion}` : ""}{live?.category ? ` · classed as ${live.category}` : ""}
+      </div>
+      {!rows.length ? <div className="muted">No field observations yet.</div> : (
+        <table className="t"><thead><tr>
+          <th>When</th><th>Side</th><th>Measured</th><th>Closing</th><th>App said</th><th>You saw</th><th>Model guessed</th><th>Quality</th><th></th></tr></thead>
+          <tbody>{rows.slice(0, 40).map((o) => (
+            <tr key={o.id}>
+              <td className="mono">{fmt.time(o.ts)}</td><td>{o.side}</td>
+              <td className="mono">{o.measured_m != null ? `${o.measured_m.toFixed(2)} m` : "—"}
+                {o.measured_raw_m != null && o.measured_m != null && Math.abs(o.measured_raw_m - o.measured_m) > 1e-9 &&
+                  <span className="faint"> (raw {o.measured_raw_m.toFixed(2)})</span>}</td>
+              <td className="mono">{o.derived_closing_mps != null ? `${o.derived_closing_mps.toFixed(2)} m/s` : "—"}</td>
+              <td>{o.derived_risk ?? "—"}{o.derived_motion ? ` · ${o.derived_motion}` : ""}</td>
+              <td>{o.actual_target ?? "—"}{o.actual_motion ? ` · ${o.actual_motion}` : ""}
+                {o.actual_distance_m != null ? ` · ${o.actual_distance_m.toFixed(2)} m` : ""}</td>
+              <td className="faint">{o.model_category ?? "—"}{o.model_motion ? ` · ${o.model_motion}` : ""}</td>
+              <td>{o.quality ?? "—"}</td>
+              <td><button className="btn" onClick={async () => { await api(`/api/observations/${o.id}`, { method: "DELETE" }); refresh(); }}>Delete</button></td>
+            </tr>))}</tbody></table>)}
+    </div>
+  );
+}
+
 export function MachineLearning() {
   const { status: s } = useLive();
   const [cfg, setCfg] = useState<Config | null>(null);
@@ -583,6 +747,7 @@ export function MachineLearning() {
     <>
       <Header title="Machine Learning" sub="Models that learn from the objects you label, and are always tested on objects they haven't seen." />
       <TrainCard height={Number(cfg?.mount_height_m ?? 0.6)} />
+      <div style={{ marginBottom: 14 }}><MotionModelCard cfg={cfg} patch={async (pp) => setCfg(await api<Config>("/api/config", { method: "PATCH", json: pp }))} /></div>
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="spread">
           <h3 style={{ margin: 0 }}>Classifier in use</h3>
@@ -614,6 +779,144 @@ export function MachineLearning() {
 }
 
 // ============================================================== HARDWARE
+/** Cover test: which TF-Luna is physically on which side. It proves only which sensor's reading changed. */
+export function IdentifyCard() {
+  const toast = useToast();
+  const [job, setJob] = useState<IdentifyJob | null>(null);
+  useEffect(() => {
+    if (!job?.running) return;
+    const h = setInterval(async () => setJob(await api<IdentifyJob>("/api/hardware/identify")), 300);
+    return () => clearInterval(h);
+  }, [job?.running]);
+  const start = async () => {
+    try { setJob(await api<IdentifyJob>("/api/hardware/identify", { method: "POST", json: { duration_s: 8 } })); }
+    catch (e) { toast({ title: "Could not start", body: (e as Error).message, kind: "bad" }); }
+  };
+  return (
+    <div className="card">
+      <div className="spread"><h3>Which sensor is on which side?</h3>
+        {job?.changed && <span className="chip"><span className="dot ok" />{job.sensors[job.changed]?.label}</span>}</div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Press start, then cover <b>one</b> sensor completely with your hand for the whole run. The app reports
+        which sensor's own reading changed. That tells you which beam you covered; whether the <i>label</i> is
+        right still depends on you covering the side you think you covered. Nothing is changed by this test.
+      </p>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <button className="btn primary" disabled={job?.running} onClick={start}>{job?.running ? "Cover one sensor now…" : "Start cover test (8 s)"}</button>
+        {job?.running && <span className="mono">{Math.round((job.progress ?? 0) * 100)} %</span>}
+      </div>
+      {job && !job.running && <div className="note" style={{ fontSize: 12, marginBottom: 10 }}>{job.message}</div>}
+      {job && Object.keys(job.sensors ?? {}).length > 0 && (
+        <table className="t"><thead><tr><th>Sensor</th><th>Baseline</th><th>Lowest</th><th>Drop</th><th>Valid / total</th></tr></thead>
+          <tbody>{Object.values(job.sensors).map((v) => (
+            <tr key={v.sensor} style={{ fontWeight: job.changed === v.sensor ? 700 : 400 }}>
+              <td>{v.label}{v.lost_signal && <span className="faint"> · signal lost</span>}</td>
+              <td className="mono">{v.baseline_m != null ? `${v.baseline_m.toFixed(2)} m` : "—"}</td>
+              <td className="mono">{v.min_m != null ? `${v.min_m.toFixed(2)} m` : "—"}</td>
+              <td className="mono">{v.drop_m != null ? `−${v.drop_m.toFixed(2)} m` : "—"}</td>
+              <td className="mono">{v.valid} / {v.n}</td></tr>))}</tbody></table>)}
+    </div>
+  );
+}
+
+/** The two 22 mm indicator lamps. Everything here is marked TEST PENDING until a lamp is actually lit. */
+export function IndicatorCard({ cfg, patch }: { cfg: Config | null; patch: (p: Config) => void }) {
+  const { status: s } = useLive();
+  const toast = useToast();
+  const ind = s?.indicators;
+  const plan = s?.alert?.indicators;
+  const run = async (channel: string, on: boolean) => {
+    try {
+      const r = await api<{ note: string }>("/api/indicators/test", { method: "POST", json: { channel, on } });
+      toast({ title: `${channel} ${on ? "on" : "off"} requested`, body: r.note, kind: "ok" });
+    } catch (e) { toast({ title: "Test refused", body: (e as Error).message, kind: "bad" }); }
+  };
+  const record = async (channel: string, status: string) => {
+    try { await api("/api/indicators/result", { method: "POST", json: { channel, status } }); }
+    catch (e) { toast({ title: "Could not record", body: (e as Error).message, kind: "bad" }); }
+  };
+  const swatch = (c: string) => ({ background: c === "RED" ? "#D9644A" : c === "YELLOW" ? "#E5B452" : c === "GREEN" ? "#8CC79A" : "transparent" });
+  return (
+    <div className="card">
+      <div className="spread"><h3>22 mm indicator lamps (left / right)</h3>
+        <span className="chip"><span className={`dot ${ind?.verified ? "ok" : "warn"}`} />
+          {ind?.outputs_enabled ? (ind.verified ? "all channels tested" : "outputs enabled · not all tested") : "OUTPUTS DISABLED · TEST PENDING"}</span></div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Soldered to the Pico and <b>not yet electrically verified or lit</b>. {ind?.electrical_check}
+      </p>
+      <div className="note" style={{ fontSize: 12, marginBottom: 10 }}>
+        The Pico drives these pins from its own TF-Luna readings, so the lamps keep working with the laptop
+        unplugged. The app shows the same intent and can drive one output at a time for a test. Outputs stay
+        off until you enable them here <i>and</i> set <span className="mono">OUTPUTS_ENABLED = True</span> in
+        the Pico firmware.
+      </div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <label className="row" style={{ cursor: "pointer" }}>
+          <input type="checkbox" checked={!!cfg?.ind_outputs_enabled} onChange={(e) => patch({ ind_outputs_enabled: e.target.checked })} />
+          Enable lamp outputs (only after measuring the lamp current)</label>
+        <label className="row" style={{ cursor: "pointer" }}>
+          <input type="checkbox" checked={!!cfg?.ind_electrical_verified} onChange={(e) => patch({ ind_electrical_verified: e.target.checked })} />
+          I measured the current and it is within the pin limit</label>
+        <label className="field">Rear pattern<select value={String(cfg?.ind_rear_mode ?? "alternate")} onChange={(e) => patch({ ind_rear_mode: e.target.value })}>
+          <option value="alternate">Alternate between lamps</option><option value="both">Both lamps together</option>
+          <option value="off">No rear pattern (a rear CRITICAL is still shown)</option></select></label>
+      </div>
+      {plan && <div className="row" style={{ marginBottom: 10 }}>
+        {(["left", "right"] as const).map((lamp) => (
+          <span key={lamp} className="chip" title={`from ${plan[lamp].source}`}>
+            <span className="dot" style={{ ...swatch(plan[lamp].color), opacity: plan[lamp].on ? 1 : 0.25 }} />
+            {lamp} · {plan[lamp].color}{plan[lamp].blink ? " (blinking)" : ""}</span>))}
+        <span className="faint" style={{ fontSize: 11.5 }}>
+          what the app would drive{plan.outputs_enabled ? "" : " — outputs are off, so nothing is driven"}</span>
+      </div>}
+      <table className="t">
+        <thead><tr><th>Channel</th><th>GPIO</th><th>Pin</th><th>Ground</th><th>Status</th><th>Test</th><th>Record what you saw</th></tr></thead>
+        <tbody>{Object.values(ind?.outputs ?? {}).map((o) => (
+          <tr key={o.channel}>
+            <td><span className="dot" style={{ ...swatch(o.color), display: "inline-block", marginRight: 6 }} />{o.lamp} {o.color.toLowerCase()}</td>
+            <td className="mono">{o.gpio}</td><td className="mono">{o.pin}</td><td className="mono">{o.ground}</td>
+            <td><span className="chip"><span className={`dot ${o.status === "TESTED" ? "ok" : o.status === "FAULT" ? "bad" : "warn"}`} />{o.status}</span></td>
+            <td><button className="btn" disabled={!ind?.outputs_enabled} onClick={() => run(o.channel, true)}>On 5 s</button></td>
+            <td><div className="row">
+              <button className="btn" onClick={() => record(o.channel, "TESTED")}>It lit</button>
+              <button className="btn" onClick={() => record(o.channel, "FAULT")}>Fault</button>
+              <button className="btn" onClick={() => record(o.channel, "TEST_PENDING")}>Reset</button>
+            </div></td></tr>))}</tbody></table>
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>
+        {ind?.note} Pico firmware reported: {ind?.firmware ?? "—"}
+        {ind?.pico_reported ? ` · last lamp line: ${ind.pico_reported.left}/${ind.pico_reported.right}${ind.pico_reported.enabled ? "" : " (firmware outputs disabled)"}` : " · no lamp line received yet"}
+      </div>
+    </div>
+  );
+}
+
+/** Measured timings of the hot paths. Nothing here is a claim: the button runs the code and reports. */
+export function BenchmarkCard() {
+  const [b, setB] = useState<Benchmark | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => { setBusy(true); try { setB(await api<Benchmark>("/api/benchmark?cycles=200")); } finally { setBusy(false); } };
+  return (
+    <div className="card">
+      <div className="spread"><h3>Benchmark</h3>{b && <span className="chip">{b.cycles} cycles</span>}</div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Times the measurement, alert, lamp and movement-model paths on the data in memory right now, on this
+        machine. Acquisition is not touched. Run it before and after a change instead of assuming an effect.
+      </p>
+      <button className="btn primary" disabled={busy} onClick={run}>{busy ? "Measuring…" : "Run benchmark"}</button>
+      {b && <>
+        <div className="kv" style={{ fontSize: 12, marginTop: 10 }}>
+          {Object.entries(b.measured).map(([k, v]) => (
+            <div key={k} style={{ display: "contents" }}><span>{k.replace(/_ms$/, "").replace(/_/g, " ")}</span>
+              <span className="mono">{typeof v === "number" ? `${v.toFixed(3)} ms` : v ?? "not measured"}</span></div>))}
+          <span>scan pipeline</span><span className="mono">{b.scan_processing_ms != null ? `${b.scan_processing_ms.toFixed(2)} ms` : "—"}</span>
+          <span>dropped scans</span><span className="mono">{b.dropped_scans}</span>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{b.note}</div>
+      </>}
+    </div>
+  );
+}
+
 export function Hardware() {
   const { status: s, rf } = useLive();
   const toast = useToast();
@@ -690,7 +993,7 @@ export function Hardware() {
             <thead><tr><th>Sensor</th><th>Pico pin</th><th>Status</th><th>Distance</th><th>Raw</th><th>Age</th><th>Last good</th><th>Signal</th><th>Frames ok / bad</th></tr></thead>
             <tbody>{(rf?.sensors ?? []).map((b) => (
               <tr key={b.pos}><td><span className="beam-chip" style={{ background: BEAM_COLOR[b.pos] }} />{b.name}</td>
-                <td className="mono">{b.pos === "L" ? "GP16/17 · UART0" : b.pos === "R" ? "GP8/9 · UART1" : "GP4/5 · I2C0"}</td>
+                <td className="mono">{b.pos === "L" ? "GP8/9 · UART1" : b.pos === "R" ? "GP16/17 · UART0" : "GP4/5 · I2C0"}</td>
                 <td><span className="chip" title={b.fresh ? "" : "No line from this sensor within the freshness window"}>
                   <span className={`dot ${b.status === "OK" ? "ok" : b.status === "SIMULATED" ? "warn" : b.fresh ? "warn" : ""}`} />{b.status}</span></td>
                 <td className="mono" style={{ fontWeight: 700 }}>{b.m != null ? `${b.m.toFixed(2)} m` : "—"}
@@ -718,14 +1021,17 @@ export function Hardware() {
             Last error reported: <span className="mono">{pico.errors[pico.errors.length - 1]}</span></div>}
           <details style={{ marginTop: 10 }}><summary className="muted" style={{ cursor: "pointer" }}>Wiring (confirmed on your Pico)</summary>
             <div className="kv" style={{ fontSize: 12, marginTop: 8 }}>
-              <span>Sensor 1 · Left (UART)</span><span>GP16 TX / GP17 RX · UART0</span>
-              <span>Sensor 2 · Right (UART)</span><span>GP8 TX / GP9 RX · UART1</span>
+              <span>Sensor 1 · Right (UART)</span><span>GP16 TX / GP17 RX · UART0 · pins 21/22</span>
+              <span>Sensor 2 · Left (UART)</span><span>GP8 TX / GP9 RX · UART1 · pins 11/12</span>
               <span>Sensor 3 · Rear (I2C)</span><span>GP4 SDA / GP5 SCL · I2C0 · 0x10</span>
               <span>TF-Luna power</span><span>5 V + GND</span>
               <span>Warning LEDs</span><span>GP18 / GP19 / GP20</span><span>Buzzer</span><span>GP15 (quiet PWM)</span>
             </div>
             <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>Each sensor has its own peripheral (UART0, UART1, I2C0), so there's no conflict.
-              Confirmed from the program that was on your Pico (backed up in firmware/pico_backup) and a live test where all three answered.</div>
+              Pins read back from the program that was on your Pico (backed up in firmware/pico_backup) and a live
+              test where all three answered. The <b>side labels</b> come from your cover test of 28 Nov 2026:
+              covering the right sensor dropped the GP17 reading, covering the left one dropped GP9. Re-run the
+              cover test below after mounting the sensors on the vehicle.</div>
           </details>
           <h3 style={{ marginTop: 16 }}>Detected serial ports</h3>
           {!s?.ports.length ? <div className="muted">No serial ports found.</div> : (
@@ -734,6 +1040,8 @@ export function Hardware() {
                 <td className="mono">{p.vid != null ? `${p.vid.toString(16).padStart(4, "0")}:${p.pid?.toString(16).padStart(4, "0")}` : "—"}</td></tr>)}</tbody></table>
           )}
         </div>
+        <IdentifyCard />
+        <IndicatorCard cfg={cfg} patch={patch} />
         <div className="card">
           <div className="spread"><h3>TFT SPI display (240 × 320)</h3>
             <span className="chip"><span className="dot" /> PLANNED / NOT FUNCTIONAL</span></div>
@@ -769,6 +1077,7 @@ export function Hardware() {
           {s && !s.optimization.metrics.available && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
             CPU and memory are not measured here ({s.optimization.metrics.note}). No numbers are invented in their place.</div>}
         </div>
+        <BenchmarkCard />
         <div className="card">
           <h3>Background model</h3>
           <p className="muted" style={{ marginTop: 0 }}>Updates itself continuously, so you never need an empty road. Anything that moves is detected. Anything that stays still for about {s?.background.absorb_s ?? 30} s (a parked car, a new sign) blends into the scene. Walls and poles are ignored. The machine learning never sees this: it only classifies the detected objects.</p>
@@ -824,6 +1133,29 @@ const FIELDS: { group: string; items: [string, string, number?][] }[] = [
     ["alert_rear_warning_m", "Rear WARNING (m)", 0.05], ["alert_rear_danger_m", "Rear DANGER (m)", 0.05], ["alert_rear_critical_m", "Rear CRITICAL (m)", 0.05]] },
   { group: "Traffic Mode", items: [["traffic_mode", "Traffic Mode (manual: no speed sensor exists)"],
     ["alert_approach_mps", "Closing speed that breaks a hold (m/s)", 0.05]] },
+  { group: "Closing speed (a radial range rate, not an object's velocity)", items: [
+    ["motion_window_s", "Estimation window (s)", 0.1],
+    ["motion_min_samples", "Minimum samples in the window", 1],
+    ["motion_max_gap_s", "Gap that breaks the window (s)", 0.05],
+    ["motion_jump_m", "Jump that means a different target (m)", 0.1],
+    ["motion_stale_s", "Readings older than this are dropped (s)", 0.1],
+    ["motion_stationary_mps", "Below this reads as stationary (m/s)", 0.01],
+    ["motion_outlier_k", "Outlier rejection strength", 0.5],
+    ["motion_max_rms_m", "Fit residual that means too noisy (m)", 0.01],
+    ["ttc_min_closing_mps", "Minimum closing speed for a TTC (m/s)", 0.05],
+    ["ttc_max_s", "Longer than this is reported unavailable (s)", 1],
+    ["motion_passing_m", "Sideways nearer than this reads as passing (m)", 0.5],
+    ["motion_corridor_m", "Margin around the body for a path conflict (m)", 0.05],
+    ["motion_lookahead_s", "How far a measured velocity is projected (s)", 0.5]] },
+  { group: "Indicator lamps (soldered, electrically unverified)", items: [
+    ["ind_outputs_enabled", "Enable the lamp outputs (measure the current first)"],
+    ["ind_electrical_verified", "I measured the lamp current and it is within the pin limit"],
+    ["ind_blink_warning_ms", "Yellow blink half-period (ms, 0 = steady)", 50],
+    ["ind_blink_danger_ms", "Red blink half-period (ms, 0 = steady)", 50],
+    ["ind_blink_critical_ms", "Rapid red half-period (ms)", 10]] },
+  { group: "Movement model (PyTorch, simulated training data only)", items: [
+    ["motion_model_enabled", "Use it to fill in an undetermined movement state"],
+    ["motion_model_min_conf", "Minimum confidence, below which it says UNCERTAIN", 0.05]] },
   { group: "TF-Luna sensors (Pico W)", items: [["rf_enabled", "Use the three TF-Luna sensors"]] },
   { group: "Vehicle geometry (uncalibrated until measured)", items: [["geometry_calibrated", "I measured these on the real vehicle"],
     ["vehicle_length_m", "Vehicle length (m)", 0.05], ["vehicle_width_m", "Vehicle width (m)", 0.05],

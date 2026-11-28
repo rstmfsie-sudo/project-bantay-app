@@ -26,16 +26,37 @@ Only then report the change as done.
 - YDLIDAR T-mini Plus, model code 151, firmware 1.1, CP2102 adapter on COM6, ~6 Hz.
 - Mounting rotation: `angle_offset_deg = 90` makes the sensor's front point up on screen (user-confirmed fix).
 
-- A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware v2 from `firmware/pico_rangefinders/main.py` (uploaded 2026-11-27).
-  The three range finders are **TF-Luna**. The real wiring was confirmed from the program on the Pico:
-  - Left: UART0, GP16/17.
-  - Right: UART1, GP8/9.
-  - Rear: I2C0, GP4/5, address 0x10.
-  All three answered in a live test. Firmware v2 (compiles with mpy-cross) was uploaded on 2026-11-27; its live
-  output has not been observed yet. The original program is in firmware/pico_backup/. Do not change the wiring.
+- A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware from `firmware/pico_rangefinders/main.py`.
+  The three range finders are **TF-Luna**. The pins were confirmed from the program on the Pico:
+  - **Right: UART0, GP16/17** (pins 21/22).
+  - **Left: UART1, GP8/9** (pins 11/12).
+  - Rear: I2C0, GP4/5 (pins 6/7), address 0x10. Sensor ground: pin 23.
+  All three answered in a live test on 2026-11-27. **The left/right labels were swapped on 2026-11-28** after
+  the user's cover test (covering the right sensor dropped GP17; covering the left dropped GP9) - the code had
+  them the other way round until then. `firmware SENSORS` and `backend/rangefinders.py SENSORS` must stay
+  equal; a test asserts it, and `parse_line` rejects readings whose id and side disagree.
+  Firmware v2.2 (uploaded version is still v2 until the user re-uploads) adds the indicator lamps and is the
+  first version that reads USB input, for `$TEST,<channel>,<0|1>` only. The original program is in
+  firmware/pico_backup/. Do not change the wiring.
+- Two **22 mm metal indicator lamps** (3-6 V) are soldered: left RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin
+  3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **No lamp has been lit and the current has never
+  been measured.** Outputs are disabled in the app (`ind_outputs_enabled`) and the firmware
+  (`OUTPUTS_ENABLED`), and every channel is TEST_PENDING. Never report a lamp as working, and never enable an
+  output in code: the RP2040 recommends about 12 mA per pin and the lamp current is unknown.
 - Vehicle frame: x forward, y left, origin at the vehicle centre. Mounting values are configurable and
   UNCALIBRATED until measured.
 
 ## Honesty rules for the digital twin
 - Twin-trained models use method `ml_synthetic` ("ML (digital twin)"). Their accuracy is on simulated objects only.
 - Simulated scans never go into the live view, the real dataset or Data History.
+
+## Version 1.2 facts
+- The database has **zero** labelled objects (`samples` is empty) and no movement labels at all. Every model in
+  the project, including the new `backend/motionnet.py` GRU, is trained on digital-twin data. Never quote one of
+  their scores as a real-world figure.
+- On the simulated movement task the non-ML baseline (finite-difference velocity + the naming rule) scored
+  higher than the GRU, so `motion_model_enabled` is False by default and the model may only fill in a movement
+  state the deterministic estimator reports as UNCERTAIN. It must never change a measured level.
+- Closing speed (`backend/motion.py`) is a RADIAL range rate from one beam, not a velocity. It returns None
+  with a reason whenever the window is short, stale, gapped, noisy or the target changed.
+- Risk (`alerting.risk_for`) is separate from the measured level: it may be higher or UNKNOWN, never lower.

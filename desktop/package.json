@@ -1,7 +1,7 @@
 {
   "name": "project-bantay",
   "productName": "PROJECT B.A.N.T.A.Y.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Roadside 360-degree LiDAR monitor",
   "author": "rstmfsie-sudo",
   "license": "UNLICENSED",
@@ -19,10 +19,23 @@
     "appId": "ph.bantay.lidar",
     "executableName": "PROJECT BANTAY",
     "icon": "../bantay.ico",
-    "directories": { "output": "../app/installer" },
-    "files": ["main.js", "preload.js"],
-    "extraResources": [{ "from": "../app/bantay-server", "to": "bantay-server" }],
-    "win": { "target": "nsis", "icon": "../bantay.ico" },
+    "directories": {
+      "output": "../app/installer"
+    },
+    "files": [
+      "main.js",
+      "preload.js"
+    ],
+    "extraResources": [
+      {
+        "from": "../app/bantay-server",
+        "to": "bantay-server"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "../bantay.ico"
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,

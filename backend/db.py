@@ -46,6 +46,23 @@ CREATE TABLE IF NOT EXISTS profiles (
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT, version INTEGER NOT NULL,
   created REAL NOT NULL, note TEXT, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_profile_name ON profiles(name, version);
+
+-- FIELD OBSERVATIONS: one recorded real-world event, with the five kinds of information kept in SEPARATE
+-- columns so they can never be confused with one another:
+--   measured_*  what the sensors reported (raw, never edited afterwards)
+--   derived_*   what the app computed from those measurements (closing speed, motion state, risk, track)
+--   actual_*    what the RESEARCHER saw with their own eyes: the ground truth
+--   model_*     what a model predicted at the time, which is NOT ground truth
+--   quality / notes  the researcher's judgement of the record
+CREATE TABLE IF NOT EXISTS observations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, sensor TEXT, side TEXT,
+  measured_m REAL, measured_raw_m REAL, measured_prev_m REAL, measured_source TEXT,
+  derived_closing_mps REAL, derived_motion TEXT, derived_risk TEXT, derived_level INTEGER,
+  derived_ttc_s REAL, track_id INTEGER,
+  actual_target TEXT, actual_motion TEXT, actual_distance_m REAL, actual_behaviour TEXT,
+  model_category TEXT, model_method TEXT, model_confidence REAL, model_motion TEXT, model_version TEXT,
+  environment TEXT, lighting TEXT, weather TEXT, quality TEXT, notes TEXT, snapshot TEXT);
+CREATE INDEX IF NOT EXISTS ix_obs_ts ON observations(ts);
 """
 DET_COLS = ["id", "ts", "track_id", "category", "method", "confidence", "model_version",
             "distance", "angle", "x", "y", "speed", "length", "n_points", "risk", "range_fused"]
@@ -203,6 +220,43 @@ class DB:
             if with_raw:
                 r["raw"] = json.loads(r["raw"])
         return out
+
+    # ---------------------------------------------------------------- field observations
+    OBS_COLS = ["id", "ts", "sensor", "side", "measured_m", "measured_raw_m", "measured_prev_m",
+                "measured_source", "derived_closing_mps", "derived_motion", "derived_risk", "derived_level",
+                "derived_ttc_s", "track_id", "actual_target", "actual_motion", "actual_distance_m",
+                "actual_behaviour", "model_category", "model_method", "model_confidence", "model_motion",
+                "model_version", "environment", "lighting", "weather", "quality", "notes"]
+
+    def add_observation(self, row: dict) -> int:
+        cols = self.OBS_COLS[1:] + ["snapshot"]
+        vals = [row.get(k) for k in self.OBS_COLS[1:]] + [json.dumps(row.get("snapshot") or {})]
+        return self._q(f"INSERT INTO observations ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                       vals).lastrowid
+
+    def observations(self, limit=500, with_snapshot=False):
+        cols = self.OBS_COLS + (["snapshot"] if with_snapshot else [])
+        rows = self._q(f"SELECT {','.join(cols)} FROM observations ORDER BY ts DESC LIMIT ?",
+                       (limit,)).fetchall()
+        out = [dict(zip(cols, r)) for r in rows]
+        for r in out:
+            if with_snapshot:
+                r["snapshot"] = json.loads(r["snapshot"] or "{}")
+        return out
+
+    def update_observation(self, oid: int, fields: dict) -> int:
+        """Label or correct a record. Only the researcher's own columns may be changed: a measured value
+        and anything the app derived from it are never rewritten to match a preferred result."""
+        allowed = [c for c in ("actual_target", "actual_motion", "actual_distance_m", "actual_behaviour",
+                               "environment", "lighting", "weather", "quality", "notes") if c in fields]
+        if not allowed:
+            raise ValueError("nothing to update: measured and derived values cannot be edited")
+        self._q(f"UPDATE observations SET {','.join(f'{c} = ?' for c in allowed)} WHERE id = ?",
+                [fields[c] for c in allowed] + [oid])
+        return oid
+
+    def delete_observation(self, oid: int):
+        self._q("DELETE FROM observations WHERE id = ?", (oid,))
 
     def delete_calib_run(self, rid: int):
         self._q("DELETE FROM calib_runs WHERE id = ?", (rid,))

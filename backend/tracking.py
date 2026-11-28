@@ -27,6 +27,8 @@ class Track:
         self.max_length = c["features"]["length_m"]
         self.cluster = c
         self.trail = [(c["cx"], c["cy"])]
+        # timestamped history for the movement model (backend/motionnet.py); measured positions only
+        self.hist = [{"t": t, "x": float(c["cx"]), "y": float(c["cy"])}]
         self.category, self.method, self.confidence, self.note = "unknown", "detection", None, ""
         self.last_logged = 0.0
 
@@ -48,6 +50,7 @@ class Track:
         self.cluster = c
         self.max_length = max(self.max_length, c["features"]["length_m"])
         self.trail = (self.trail + [(c["cx"], c["cy"])])[-40:]
+        self.hist = (self.hist + [{"t": t, "x": float(self.x[0]), "y": float(self.x[1])}])[-24:]
 
 
 def risk_level(r, ttc, cfg):
@@ -106,6 +109,7 @@ class Tracker:
                 ttc = r / closing
         return {
             "id": tr.id, "x": float(x), "y": float(y), "range": r,
+            "vx": float(vx), "vy": float(vy),       # plot-frame velocity estimate (same filter as `speed`)
             "bearing": float(np.degrees(np.arctan2(y, x))),
             "speed": speed, "heading": heading, "ttc": ttc,
             "risk": risk_level(r, ttc, cfg),

@@ -21,8 +21,11 @@ from .calibration import correct
 log = logging.getLogger("bantay.rangefinders")
 PICO_VID = 0x2E8A
 STALE_S = 0.5
-# fixed identity: the id <-> position mapping is part of the wiring and must match (Left 1, Right 2, Rear 3)
-SENSORS = {1: ("TF-Luna Left", "L"), 2: ("TF-Luna Right", "R"), 3: ("TF-Luna Rear", "B")}
+# Fixed identity. The id is bound to the Pico peripheral (1 = UART0 GP16/17, 2 = UART1 GP8/9, 3 = I2C0 GP4/5),
+# and the side labels come from the researcher's cover test of 2026-11-28: covering the RIGHT sensor dropped the
+# GP17 reading, covering the LEFT sensor dropped the GP9 reading. This must match firmware SENSORS exactly;
+# parse_line rejects any line whose id and position disagree with this table.
+SENSORS = {1: ("TF-Luna Right", "R"), 2: ("TF-Luna Left", "L"), 3: ("TF-Luna Rear", "B")}
 POS_TO_ID = {pos: sid for sid, (_, pos) in SENSORS.items()}
 PICO_STATUSES = {"OK", "WEAK", "STALE", "NODATA", "BADFRAMES"}
 
@@ -62,6 +65,11 @@ def parse_line(line: str) -> dict | None:
             if sid not in SENSORS:
                 return None
             return {"type": "DIAG", "id": sid, "frames_ok": int(f[4]), "frames_bad": int(f[5]), "bytes": int(f[6])}
+        if f[0] == "IND" and len(f) == 6:
+            # the Pico's own lamp INTENT. "enabled" 0 means the firmware is not driving the pins at all,
+            # so this is what it WOULD drive, never evidence that a lamp lit up.
+            return {"type": "IND", "left": f[1], "left_on": f[2] == "1", "right": f[3],
+                    "right_on": f[4] == "1", "enabled": f[5] == "1"}
         if f[0] == "BOOT" and len(f) == 3:
             return {"type": "BOOT", "fw": f[1], "sensors": f[2]}
         if f[0] == "ERR":
@@ -116,6 +124,7 @@ class LinkStatus:
     errors: list = field(default_factory=list)
     last_t: float | None = None
     connects: int = 0
+    lamps: dict | None = None          # last $IND line: the Pico's lamp intent, not proof a lamp is lit
 
 
 class RangefinderLink(threading.Thread):
@@ -148,6 +157,29 @@ class RangefinderLink(threading.Thread):
     def raw_readings(self, now=None) -> dict:
         """{pos: metres or None} as reported by the sensor. Calibration collection MUST use these."""
         return {v["pos"]: v["m_raw"] for v in self.views(now)}
+
+    def send_command(self, body: str) -> bool:
+        """Write ONE '$body*HH' line to the Pico. Used only for the indicator self-test.
+
+        Firmware 2.2 and later drains its USB input every cycle; older firmware never reads, so writing to
+        it would fill the receive buffer and block. Refused unless the Pico reported 2.2 or later.
+        """
+        fw = self.status.firmware or ""
+        try:
+            major_minor = tuple(int(x) for x in fw.split(".")[:2])
+        except ValueError:
+            major_minor = (0, 0)
+        if major_minor < (2, 2):
+            raise RuntimeError(f"Pico firmware {fw or 'unknown'} does not read commands: upload v2.2 or later")
+        ser = self._ser
+        if ser is None:
+            raise RuntimeError("Pico is not connected")
+        cs = 0
+        for ch in body:
+            cs ^= ord(ch)
+        with self.lock:
+            ser.write(("$%s*%02X\n" % (body, cs)).encode())
+        return True
 
     def reconnect(self):
         """Drop the serial connection; the thread reopens it on its next cycle (no restart of the app)."""
@@ -194,6 +226,9 @@ class RangefinderLink(threading.Thread):
             elif msg["type"] == "DIAG":
                 s = self.sensors[msg["id"]]
                 s.frames_ok, s.frames_bad, s.bytes = msg["frames_ok"], msg["frames_bad"], msg["bytes"]
+            elif msg["type"] == "IND":
+                st.lamps = {k: msg[k] for k in ("left", "left_on", "right", "right_on", "enabled")}
+                st.lamps["t"] = now
             elif msg["type"] == "BOOT":
                 st.firmware = msg["fw"]
             elif msg["type"] == "ERR":

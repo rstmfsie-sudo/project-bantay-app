@@ -13,9 +13,15 @@ import time
 from pathlib import Path
 
 from . import calibration
+from . import alerting
 from .alerting import AlertState
 from .classify import ML_FEATURES, MLClassifier, feature_vector, rule_classify
 from .config import DATA, DEFAULTS, Config
+from . import indicators
+from . import motion
+from .motion import MotionTracker
+from . import motionnet
+from .motionnet import MotionNet
 from .optimize import Optimizer
 from .db import DB
 from .pointnet import PointNetClassifier
@@ -29,7 +35,7 @@ from .tracking import Tracker
 from .ydlidar import LidarDriver, Scan
 
 log = logging.getLogger("bantay.engine")
-SENSOR_NAMES = {pos: name for name, pos in SENSORS.values()}   # {"L": "TF-Luna Left", ...}
+SENSOR_NAMES = {pos: name for name, pos in SENSORS.values()}   # {"R": "TF-Luna Right", ...}
 
 
 class Engine:
@@ -41,7 +47,13 @@ class Engine:
         self.ml = MLClassifier()
         self.nn = PointNetClassifier()
         self.ml_job = {"running": False, "progress": 0.0, "message": "idle", "results": {}}
+        self.motion_job = {"running": False, "progress": 0.0, "message": "idle", "phase": "idle",
+                           "result": None}
         self.cal_job = {"running": False, "progress": 0.0, "message": "idle", "raw": [], "n": 0}
+        self.ident_job = {"running": False, "progress": 0.0, "message": "idle", "sensors": {}, "changed": None}
+        self.motion = MotionTracker()      # closing speed per range finder beam
+        self.track_hist: dict[int, list] = {}
+        self.motionnet = MotionNet()       # optional PyTorch movement model; off unless enabled in config
         self.opt = Optimizer()
         self._dropped_mark = (0, time.time())    # for the dropped-scans-per-second rate
         if self.cfg.get()["classifier"] == "twin":        # the separate twin model became Random Forest data="twin"
@@ -165,6 +177,8 @@ class Engine:
                     "n_points": int(d["features"]["n_points"]), "risk": d["risk"]})
         live = {tr.id for tr in self.tracker.tracks}
         self.follow = {k: v for k, v in self.follow.items() if k in live}
+        # timestamped positions for the movement model, kept out of the WebSocket payload
+        self.track_hist = {tr.id: tr.hist for tr in self.tracker.tracks if tr.id in live}
         self.proc_ms = (time.perf_counter() - t0) * 1000 if self.proc_ms is None \
             else 0.9 * self.proc_ms + 0.1 * (time.perf_counter() - t0) * 1000
         frame.update(t=scan.t, t_wall=time.time(), front_deg=cfg["angle_offset_deg"],   # where the sensor's front points on the plot
@@ -193,6 +207,142 @@ class Engine:
 
     # ------------------------------------------------------------ machine learning
     NO_INTENSITY = [i for i, n in enumerate(ML_FEATURES) if n != "mean_intensity"]   # the twin does not model intensity
+
+    # ------------------------------------------------------------ benchmark
+    def benchmark(self, cycles: int = 200) -> dict:
+        """MEASURE the hot paths, so an optimization can be judged instead of asserted.
+
+        It times the real functions on the data currently in memory. Acquisition is untouched: this only
+        runs the computation again on the latest frame. Every number is measured here and now on this
+        machine; none of it is a claim about other hardware.
+        """
+        cycles = max(10, min(int(cycles), 2000))
+        cfg, frame = self.cfg.get(), self.frame
+        tfl = self.rf.readings()
+        out = {}
+
+        def timeit(name, fn):
+            t0 = time.perf_counter()
+            for _ in range(cycles):
+                fn()
+            ms = (time.perf_counter() - t0) * 1000.0 / cycles
+            out[name] = round(ms, 4)
+
+        probe = motion.MotionTracker()
+        timeit("monitor_ms", lambda: vehicle.monitor(cfg, self.fresh_points(frame, time.time()), tfl))
+        timeit("closing_speed_ms", lambda: probe.update(tfl, time.time(), cfg))
+        probe_alerts = AlertState()
+        mon = vehicle.monitor(cfg, self.fresh_points(frame, time.time()), tfl)
+        timeit("alert_cycle_ms", lambda: probe_alerts.update(mon, {}, cfg, time.time(), {}))
+        timeit("indicator_plan_ms", lambda: indicators.plan(probe_alerts.sides and
+                                                            {k: v.view() for k, v in probe_alerts.sides.items()},
+                                                            int(time.time() * 1000), cfg))
+        if self.motionnet.available():
+            h = next(iter(self.track_hist.values()), None)
+            if h and len(h) >= motionnet.SEQ_LEN:
+                timeit("motion_model_ms", lambda: self.motionnet.predict(h, cfg))
+            else:
+                out["motion_model_ms"] = None
+                out["motion_model_note"] = "no tracked object with enough history to time"
+        else:
+            out["motion_model_ms"] = None
+            out["motion_model_note"] = f"movement model not available ({self.motionnet.status})"
+        m = self.opt.metrics.read()
+        return {"cycles": cycles, "measured": out, "process": m,
+                "scan_processing_ms": None if self.proc_ms is None else round(self.proc_ms, 3),
+                "dropped_scans": self.dropped,
+                "note": "Measured on this machine, on the data in memory at the time of the call. The "
+                        "alert cycle runs at 10 Hz and the scan pipeline at the sensor's own rate, so a "
+                        "figure below about 100 ms means the path is not a bottleneck here."}
+
+    # ------------------------------------------------------------ field observations
+    OBS_QUALITY = ("good", "usable", "poor", "unusable")
+    OBS_MOTION = ("STATIONARY", "APPROACHING", "RECEDING", "PASSING", "PARALLEL", "CROSSING", "UNKNOWN")
+
+    def capture_observation(self, side: str, human: dict) -> dict:
+        """Record what the sensors measured RIGHT NOW together with what the researcher says they saw.
+
+        The measured and derived columns are filled from the live alert record; the researcher's own
+        answers go in the actual_* columns, and a model's guess in the model_* columns. Nothing is mixed:
+        a model prediction is never stored as ground truth.
+        """
+        if side not in alerting.SIDES:
+            raise ValueError(f"side must be one of {alerting.SIDES}")
+        q = human.get("quality") or "usable"
+        if q not in self.OBS_QUALITY:
+            raise ValueError(f"quality must be one of {self.OBS_QUALITY}")
+        am = human.get("actual_motion")
+        if am and am not in self.OBS_MOTION:
+            raise ValueError(f"actual_motion must be one of {self.OBS_MOTION}")
+        a = self.alert or {}
+        sd = ((a.get("sides") or {}).get(side)) or {}
+        risk = (((a.get("risk") or {}).get("sides") or {}).get(side)) or {}
+        pos = alerting.SIDE_SENSOR.get(side)
+        rate = (((a.get("motion") or {}).get("sensors") or {}).get(pos)) or {}
+        raw = self.rf.raw_readings().get(pos) if pos else None
+        mon_side = ((a.get("monitor") or {}).get("sides") or {}).get(side) or {}
+        model = risk.get("model") or {}
+        row = {
+            "ts": time.time(), "sensor": pos, "side": side,
+            "measured_m": sd.get("nearest_m"), "measured_raw_m": raw,
+            "measured_prev_m": rate.get("prev_m"), "measured_source": mon_side.get("source"),
+            "derived_closing_mps": risk.get("closing_mps"), "derived_motion": risk.get("motion"),
+            "derived_risk": risk.get("risk"), "derived_level": sd.get("level"),
+            "derived_ttc_s": risk.get("ttc_s"), "track_id": risk.get("track_id"),
+            "actual_target": human.get("actual_target"), "actual_motion": am,
+            "actual_distance_m": human.get("actual_distance_m"),
+            "actual_behaviour": human.get("actual_behaviour"),
+            "model_category": risk.get("category"), "model_method": risk.get("class_method"),
+            "model_confidence": risk.get("confidence"), "model_motion": model.get("state"),
+            "model_version": self.motionnet.meta.get("version") if model else None,
+            "environment": human.get("environment"), "lighting": human.get("lighting"),
+            "weather": human.get("weather"), "quality": q, "notes": human.get("notes"),
+            "snapshot": {"sides": a.get("sides"), "risk": a.get("risk"),
+                         "motion": (a.get("motion") or {}).get("sensors"),
+                         "traffic": a.get("traffic"), "thresholds": a.get("thresholds")},
+        }
+        oid = self.db.add_observation(row)
+        return {"id": oid, **{k: v for k, v in row.items() if k != "snapshot"}}
+
+    # ------------------------------------------------------------ movement model
+    def motion_model_state(self) -> dict:
+        cfg = self.cfg.get()
+        st = self.motionnet.state()
+        st["enabled"] = bool(cfg["motion_model_enabled"])
+        st["used_for"] = ("fills in a movement state the deterministic estimator reports as UNCERTAIN; "
+                          "it never changes a measured distance, a level, or a CRITICAL warning")
+        st["job"] = {k: v for k, v in self.motion_job.items()}
+        return st
+
+    def start_motion_training(self, height: float, per_class: int, epochs: int) -> dict:
+        """Generate simulated movement sequences and train the GRU. Simulated data only: there are no real
+        movement labels in the database, and the model is recorded as ml_synthetic / EXPERIMENTAL."""
+        if not motionnet.installed():
+            raise ValueError("PyTorch is not installed: install it to train the movement model")
+        if self.motion_job.get("running"):
+            raise ValueError("A movement-model training run is already going")
+        if not 0.1 <= height <= 1.8 or not 5 <= per_class <= 200 or not 5 <= epochs <= 400:
+            raise ValueError("height 0.1-1.8 m, 5-200 objects per class, 5-400 epochs")
+        self.motion_job = {"running": True, "progress": 0.0, "message": "generating simulated movement",
+                           "phase": "generate", "result": None}
+        threading.Thread(target=self._motion_job, args=(height, per_class, epochs),
+                         daemon=True, name="motion-train").start()
+        return self.motion_job
+
+    def _motion_job(self, height, per_class, epochs):
+        j = self.motion_job
+        try:
+            cfg = self.cfg.get()
+            data = motionnet.generate_sequences(height, per_class, seed=0,
+                                                progress=lambda f: j.update(progress=0.5 * f))
+            j.update(phase="train", message=f"{len(data['y'])} simulated windows, training")
+            res = self.motionnet.train(data, cfg, epochs=epochs, seed=0,
+                                       progress=lambda f: j.update(progress=0.5 + 0.5 * f))
+            j.update(running=False, progress=1.0, result=res, phase="done",
+                     message=f"{res['status']} model {res['version']}")
+        except Exception as e:
+            log.exception("movement model training failed")
+            j.update(running=False, message=f"failed: {e}", phase="failed")
 
     def start_ml_job(self, data: str, models: list, height: float, per_class: int, activate: bool):
         if self.ml_job.get("running"):
@@ -262,23 +412,103 @@ class Engine:
         """LiDAR points only if the frame is fresh; stale scans never drive warnings."""
         return frame["points"] if frame and now - frame.get("t_wall", 0) < 1.5 else None
 
+    RISK_ORDER = {"CLEAR": 0, "CAUTION": 1, "WARNING": 2}
+
+    def side_context(self, mon, rates, tmotion, frame) -> dict:
+        """Per-side CONTEXT for the risk and Traffic Mode outputs: movement, class and track, kept apart
+        from the measured level. A range finder contributes a radial range rate only; an object class and a
+        2-D motion state can come only from a tracked LiDAR cluster, and stay None when there is none."""
+        out = {}
+        for side in alerting.SIDES:
+            pos = alerting.SIDE_SENSOR.get(side)
+            r = (rates or {}).get(pos) if pos else None
+            ctx = {"motion": (r or {}).get("state") or alerting.RISK_UNKNOWN,
+                   "closing_mps": (r or {}).get("closing_mps"),
+                   "closing_unavailable": (r or {}).get("unavailable"),
+                   "prev_m": (r or {}).get("prev_m"),
+                   "ttc_s": None, "path_conflict": False,
+                   "category": None, "class_method": None, "confidence": None, "track_id": None}
+            if r is not None and r.get("closing_mps") is not None:
+                ctx["ttc_s"] = motion.ttc((mon["sides"][side] or {}).get("nearest_m"),
+                                          r["closing_mps"], self.cfg.get())
+            out[side] = ctx
+        # the most urgent tracked object per side adds its class, 2-D motion and path conflict
+        best = {}
+        for tid, m in (tmotion or {}).items():
+            side = m.get("side")
+            if side is None:
+                continue
+            score = (1 if m.get("path_conflict") else 0, m.get("closing_mps") or 0.0)
+            if side not in best or score > best[side][0]:
+                best[side] = (score, tid, m)
+        tracks = {t["id"]: t for t in (frame or {}).get("tracks", [])}
+        for side, (_score, tid, m) in best.items():
+            t = tracks.get(tid, {})
+            ctx = out[side]
+            ctx["track_id"] = tid
+            ctx["category"], ctx["class_method"] = t.get("category"), t.get("method")
+            ctx["confidence"] = t.get("confidence")
+            ctx["path_conflict"] = bool(m.get("path_conflict"))
+            if m.get("ttc_s") is not None:
+                ctx["ttc_s"] = m["ttc_s"]
+            # a 2-D track knows more about movement than one beam: prefer it when the beam has no estimate
+            if ctx["closing_mps"] is None and m.get("closing_mps") is not None:
+                ctx["closing_mps"], ctx["motion"] = m["closing_mps"], m["state"]
+            elif m.get("state") not in (None, alerting.RISK_UNKNOWN, motion.MOTION_UNCERTAIN) \
+                    and ctx["motion"] in (alerting.RISK_UNKNOWN, motion.MOTION_UNCERTAIN):
+                ctx["motion"] = m["state"]
+            ctx["track_motion"] = m.get("state")
+            ctx["model"] = None
+            # HYBRID SAFETY: the model is consulted only where the deterministic estimate is UNCERTAIN, and
+            # its answer is written into the CONTEXT only. It can raise attention through alerting.risk_for
+            # and can never change a measured distance, a measured level or a CRITICAL warning.
+            if self.cfg.get()["motion_model_enabled"] and self.motionnet.available()                     and ctx["motion"] in (alerting.RISK_UNKNOWN, motion.MOTION_UNCERTAIN):
+                try:
+                    pred = self.motionnet.predict(self.track_hist.get(tid), self.cfg.get())
+                except Exception:
+                    log.exception("movement model inference failed")   # never breaks the alert cycle
+                    pred = None
+                if pred:
+                    ctx["model"] = pred
+                    if pred["state"] != motion.MOTION_UNCERTAIN:
+                        ctx["motion"], ctx["motion_source"] = pred["state"], "model"
+        return out
+
     def compute_alert(self, cfg, frame, tfl_readings, now):
         """Vehicle obstacle monitoring: measure (vehicle.monitor), then classify with hysteresis and
         temporal filtering (alerting.AlertState). A closing tracked object can only RAISE a side's level.
         Returns the alert record the UI and the audio scheduler consume."""
         mon = vehicle.monitor(cfg, self.fresh_points(frame, now), tfl_readings or {})
-        floor, extra = {}, []
+        # Closing speed per range finder beam, from the SAME distances the app reports. It is a radial range
+        # rate and may be unavailable; it never changes a measured distance or a level by itself.
+        rates = self.motion.update(tfl_readings or {}, now, cfg)
+        floor, extra, tmotion = {}, [], {}
         if frame and now - frame.get("t_wall", 0) < 1.5:
             for t in frame.get("tracks", []):
+                vx, vy = vehicle.to_vehicle(t["x"], t["y"], cfg)
+                side = vehicle.sector(vx, vy)
+                m = None
+                if t.get("speed") is not None:
+                    # the tracker reports a velocity only after speed_min_frames updates
+                    tvx, tvy = vehicle.velocity_to_vehicle(t.get("vx", 0.0), t.get("vy", 0.0), cfg)
+                    m = motion.track_motion(vx, vy, tvx, tvy, True, cfg)
+                    m["path_conflict"] = motion.path_conflict(vx, vy, tvx, tvy, cfg)
+                else:
+                    m = {"state": motion.MOTION_UNCERTAIN, "closing_mps": None, "tangential_mps": None,
+                         "unavailable": motion.TOO_FEW, "ttc_s": None, "path_conflict": False}
+                m["side"] = side
+                tmotion[t["id"]] = m
                 lvl = self.TRACK_LEVEL[t["risk"]]
                 if not lvl:
                     continue
-                vx, vy = vehicle.to_vehicle(t["x"], t["y"], cfg)
-                side = vehicle.sector(vx, vy)
                 floor[side] = max(floor.get(side, 0), lvl)
                 extra.append(f"{t['category']} #{t['id']} closing, {side}")
-        a = self.alerts.update(mon, floor, cfg, now)
+        a = self.alerts.update(mon, floor, cfg, now, self.side_context(mon, rates, tmotion, frame))
         a["reasons"] = (a["reasons"] + extra)[:4]
+        a["motion"] = {"sensors": rates, "tracks": tmotion}
+        # What the two 22 mm lamps SHOULD show. The Pico drives the pins from its own sensors; this is the
+        # app's view of the same intent and never evidence that a lamp is lit.
+        a["indicators"] = indicators.plan(a["sides"], int(now * 1000), cfg)
         return a
 
     def _alert_loop(self):
@@ -365,6 +595,100 @@ class Engine:
                               f"{len(raw)} readings collected"))
         except Exception as e:
             log.exception("calibration run failed")
+            j.update(running=False, message=f"failed: {e}")
+
+    # ------------------------------------------------------------ indicator lamps
+    def indicator_state(self, cfg=None) -> dict:
+        """Everything the app may honestly say about the two indicator lamps."""
+        cfg = cfg or self.cfg.get()
+        return {**indicators.summary(cfg),
+                "plan": self.alert.get("indicators"),
+                "pico_reported": self.rf.status.lamps,
+                "firmware": self.rf.status.firmware,
+                "rear_mode": cfg["ind_rear_mode"],
+                "blink_ms": {"warning": cfg["ind_blink_warning_ms"], "danger": cfg["ind_blink_danger_ms"],
+                             "critical": cfg["ind_blink_critical_ms"]}}
+
+    def test_indicator(self, channel: str, on: bool) -> dict:
+        """Drive ONE indicator output for a few seconds, for the physical test of that channel.
+
+        It asks the Pico, which holds the output for TEST_HOLD_MS and then returns to measured warnings.
+        It refuses while the outputs are disabled, because an unverified lamp must not be driven at all.
+        """
+        cfg = self.cfg.get()
+        if channel != "all" and channel not in indicators.CHANNELS:
+            raise ValueError(f"channel must be 'all' or one of {indicators.CHANNELS}")
+        if not cfg["ind_outputs_enabled"]:
+            raise ValueError("Indicator outputs are disabled. Measure the lamp current first, then enable "
+                             "them in Settings and set OUTPUTS_ENABLED = True in the Pico firmware.")
+        self.rf.send_command(f"TEST,{channel},{1 if on else 0}")
+        return {"channel": channel, "on": bool(on), "sent": True, "holds_s": 5,
+                "note": "The Pico was asked to drive this output. Whether the lamp lit is for you to see; "
+                        "record the result with the Tested / Fault buttons."}
+
+    def record_indicator_result(self, channel: str, status: str) -> dict:
+        """Store the OBSERVED result of a physical indicator test. Only the researcher can set TESTED."""
+        if channel not in indicators.CHANNELS:
+            raise ValueError(f"channel must be one of {indicators.CHANNELS}")
+        if status not in indicators.OUTPUT_STATES:
+            raise ValueError(f"status must be one of {indicators.OUTPUT_STATES}")
+        self.cfg.update({f"ind_status_{channel}": status})
+        return self.indicator_state()
+
+    # ------------------------------------------------------------ side identification (cover test)
+    def start_identify(self, duration_s: float = 8.0, drop_m: float = 0.3) -> dict:
+        """Watch the three TF-Lunas while the researcher covers ONE of them by hand.
+
+        It reports which sensor's own reading changed, with the side label that sensor currently carries.
+        That is all it can prove: whether the label is right still depends on the researcher covering the
+        side they meant to cover. It only reads what already arrives and changes no reading and no setting.
+        """
+        if self.ident_job.get("running"):
+            raise ValueError("An identification test is already running")
+        if not 2.0 <= duration_s <= 60.0:
+            raise ValueError("duration must be 2-60 s")
+        self.ident_job = {"running": True, "progress": 0.0, "message": "cover one sensor now",
+                          "sensors": {}, "changed": None, "duration_s": duration_s, "drop_m": drop_m}
+        threading.Thread(target=self._identify_job, args=(duration_s, drop_m),
+                         daemon=True, name="identify").start()
+        return self.ident_job
+
+    def _identify_job(self, duration_s, drop_m):
+        j = self.ident_job
+        try:
+            samples = {pos: [] for pos in ("L", "R", "B")}
+            end = time.time() + duration_s
+            while time.time() < end:
+                time.sleep(0.05)
+                raw = self.rf.raw_readings()
+                for pos in samples:
+                    samples[pos].append(raw.get(pos))
+                j["progress"] = max(0.0, min(1.0, 1 - (end - time.time()) / duration_s))
+            out, best, best_score = {}, None, 0.0
+            for pos, vals in samples.items():
+                ok = [v for v in vals if v is not None]
+                first = [v for v in ok[:len(ok) // 3]] or ok           # the start, before the hand arrives
+                base = sorted(first)[len(first) // 2] if first else None
+                low = min(ok) if ok else None
+                # a covered TF-Luna reads very short, or stops giving a valid distance at all
+                drop = (base - low) if (base is not None and low is not None) else None
+                lost = len(ok) < len(vals) * 0.5 and len(vals) > 0
+                score = (drop or 0.0) + (1e6 if lost and not ok else 0.0)
+                out[pos] = {"sensor": pos, "label": SENSOR_NAMES[pos], "n": len(vals), "valid": len(ok),
+                            "baseline_m": base, "min_m": low, "drop_m": drop, "lost_signal": lost}
+                if (drop is not None and drop >= drop_m) or (lost and not ok):
+                    if score > best_score:
+                        best, best_score = pos, score
+            if best is None:
+                msg = ("no sensor changed by at least %.2f m: cover one sensor fully while the test runs, "
+                       "and check that the Pico is connected" % drop_m)
+            else:
+                msg = ("%s changed the most (%s). If you covered the sensor you believe is on that side, the "
+                       "label is correct; if not, the two side labels are swapped."
+                       % (out[best]["label"], f"-{out[best]['drop_m']:.2f} m" if out[best]["drop_m"] else "signal lost"))
+            j.update(running=False, progress=1.0, sensors=out, changed=best, message=msg)
+        except Exception as e:
+            log.exception("identification test failed")
             j.update(running=False, message=f"failed: {e}")
 
     def apply_correction(self, sensor: str, mode: str, points=None) -> dict:
@@ -517,6 +841,8 @@ class Engine:
             "calibration": self.calibration_status(cfg),
             "cal_job": {k: v for k, v in self.cal_job.items() if k != "raw"},
             "traffic_mode": cfg["traffic_mode"],
+            "indicators": self.indicator_state(cfg),
+            "motion_model": self.motion_model_state(),
             # The TFT SPI display is a PLANNED component. No driver exists and nothing in the app depends
             # on it; these pins are documentation of the intended wiring only, not evidence of a connection.
             "tft": {"status": "PLANNED / NOT FUNCTIONAL", "implementation": "PENDING HARDWARE VERIFICATION",

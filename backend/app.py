@@ -267,6 +267,61 @@ def set_correction(c: Correction):
         raise HTTPException(400, str(e))
 
 
+# ---------------------------------------------------------------- indicator lamps
+class IndicatorTest(BaseModel):
+    channel: str                      # left_red | left_yellow | left_green | right_* | all
+    on: bool = True
+
+
+class IndicatorResult(BaseModel):
+    channel: str
+    status: str                       # WIRED | SOLDERED | TEST_PENDING | TESTED | FAULT | UNAVAILABLE
+
+
+@app.get("/api/indicators")
+def indicator_state():
+    return engine.indicator_state()
+
+
+@app.post("/api/indicators/test")
+def indicator_test(b: IndicatorTest):
+    """Physically drive one indicator output for a few seconds. Refused while the outputs are disabled."""
+    try:
+        return engine.test_indicator(b.channel, b.on)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+
+
+@app.post("/api/indicators/result")
+def indicator_result(b: IndicatorResult):
+    """Record what the researcher SAW. Nothing else may ever set a channel to TESTED."""
+    try:
+        return engine.record_indicator_result(b.channel, b.status)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class Identify(BaseModel):
+    duration_s: float = 8.0
+    drop_m: float = 0.3
+
+
+@app.post("/api/hardware/identify")
+def start_identify(b: Identify):
+    """Cover-test helper: shows which TF-Luna's own reading changed while one sensor is covered by hand."""
+    try:
+        return engine.start_identify(b.duration_s, b.drop_m)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/hardware/identify")
+def identify_status():
+    return engine.ident_job
+
+
 @app.delete("/api/calibration/correction/{sensor}")
 def clear_correction(sensor: str):
     if sensor not in ("L", "R", "B"):
@@ -421,6 +476,114 @@ def train(b: TrainJob):
         return engine.start_ml_job(b.data, b.models, b.height_m, b.objects_per_class, b.activate)
     except ValueError as e:
         raise HTTPException(409, str(e))
+
+
+@app.get("/api/benchmark")
+def benchmark(cycles: int = 200):
+    """Time the measurement, alert, indicator and model paths as they are right now."""
+    return engine.benchmark(cycles)
+
+
+# ---------------------------------------------------------------- field observations
+class Observation(BaseModel):
+    side: str
+    actual_target: str | None = None        # what the researcher SAW: car, pedestrian, wall, ...
+    actual_motion: str | None = None        # STATIONARY | APPROACHING | RECEDING | PASSING | PARALLEL | CROSSING | UNKNOWN
+    actual_distance_m: float | None = None  # measured with a tape, if it was
+    actual_behaviour: str | None = None
+    environment: str | None = None
+    lighting: str | None = None
+    weather: str | None = None
+    quality: str = "usable"                 # good | usable | poor | unusable
+    notes: str | None = None
+
+
+class ObservationEdit(BaseModel):
+    actual_target: str | None = None
+    actual_motion: str | None = None
+    actual_distance_m: float | None = None
+    actual_behaviour: str | None = None
+    environment: str | None = None
+    lighting: str | None = None
+    weather: str | None = None
+    quality: str | None = None
+    notes: str | None = None
+
+
+@app.get("/api/observations")
+def list_observations(limit: int = 300):
+    return {"observations": engine.db.observations(limit=limit),
+            "quality": list(engine.OBS_QUALITY), "motion_states": list(engine.OBS_MOTION),
+            "note": "measured_* is what the sensors reported, derived_* what the app computed, actual_* "
+                    "what the researcher observed, model_* what a model predicted. A model prediction is "
+                    "not ground truth and is never stored as one."}
+
+
+@app.post("/api/observations")
+def add_observation(b: Observation):
+    """Capture the live measurement of one side together with the researcher's own observation."""
+    try:
+        return engine.capture_observation(b.side, b.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.patch("/api/observations/{oid}")
+def edit_observation(oid: int, b: ObservationEdit):
+    """Label or correct a record. Measured and derived columns are not editable, by design."""
+    fields = {k: v for k, v in b.model_dump().items() if v is not None}
+    if fields.get("quality") and fields["quality"] not in engine.OBS_QUALITY:
+        raise HTTPException(400, f"quality must be one of {engine.OBS_QUALITY}")
+    if fields.get("actual_motion") and fields["actual_motion"] not in engine.OBS_MOTION:
+        raise HTTPException(400, f"actual_motion must be one of {engine.OBS_MOTION}")
+    try:
+        engine.db.update_observation(oid, fields)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"id": oid, "updated": sorted(fields)}
+
+
+@app.delete("/api/observations/{oid}")
+def delete_observation(oid: int):
+    engine.db.delete_observation(oid)
+    return {"deleted": oid}
+
+
+@app.get("/api/observations.csv")
+def observations_csv():
+    rows = engine.db.observations(limit=100000)
+    return csv_response(rows, engine.db.OBS_COLS, "bantay-field-observations.csv")
+
+
+# ---------------------------------------------------------------- movement model (PyTorch GRU)
+class MotionTrainJob(BaseModel):
+    height_m: float = 0.6
+    objects_per_class: int = 30
+    epochs: int = 60
+
+
+@app.get("/api/motion-model")
+def motion_model():
+    return engine.motion_model_state()
+
+
+@app.post("/api/motion-model/train")
+def train_motion_model(b: MotionTrainJob):
+    """Train on SIMULATED movement from the digital twin. The database has no real movement labels."""
+    try:
+        return engine.start_motion_training(b.height_m, b.objects_per_class, b.epochs)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/motion-model/validated")
+def set_motion_validated(body: dict):
+    """Only the researcher may mark it validated, after independent real-world field testing."""
+    try:
+        engine.motionnet.set_validated(bool(body.get("value")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return engine.motion_model_state()
 
 
 @app.get("/api/dataset/synthetic.csv")

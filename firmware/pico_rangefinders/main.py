@@ -2,16 +2,26 @@
 # Reads THREE Benewake TF-Luna sensors (Left / Right / Rear), streams structured, checksummed readings
 # to the PC app over USB serial, and drives warning LEDs + a quiet buzzer from levels the app sends back.
 #
-# WIRING (confirmed from the firmware that was on the Pico on 2026-11-27, backed up in firmware/pico_backup/;
-# all three sensors answered on these pins in a live test):
-#   SENSOR 1  TF-Luna LEFT   UART mode   Pico GP16 (UART0 TX) -> TF-Luna RX,  TF-Luna TX -> GP17 (UART0 RX)
-#   SENSOR 2  TF-Luna RIGHT  UART mode   Pico GP8  (UART1 TX) -> TF-Luna RX,  TF-Luna TX -> GP9  (UART1 RX)
+# WIRING (pins confirmed from the firmware that was on the Pico on 2026-11-27, backed up in firmware/pico_backup/;
+# all three sensors answered on these pins in a live test. The LEFT/RIGHT labels were corrected on 2026-11-28
+# after a cover test by the researcher: covering the RIGHT sensor dropped the GP17 reading and covering the LEFT
+# sensor dropped the GP9 reading. Before that correction this file had the two sides the other way round):
+#   SENSOR 1  TF-Luna RIGHT  UART mode   Pico GP16 (UART0 TX) -> TF-Luna RX,  TF-Luna TX -> GP17 (UART0 RX)
+#   SENSOR 2  TF-Luna LEFT   UART mode   Pico GP8  (UART1 TX) -> TF-Luna RX,  TF-Luna TX -> GP9  (UART1 RX)
 #   SENSOR 3  TF-Luna REAR   I2C mode    GP4 = SDA, GP5 = SCL (I2C0), address 0x10 (TF-Luna pin 5 grounded = I2C)
 #   Each sensor has its own peripheral (UART0, UART1, I2C0), so there is no pin or address conflict.
 #   All TF-Luna: 5 V + GND.
 #
 # OTHER PINS (firmware choice, change freely): LEDs GP18 left, GP19 right, GP20 status (through resistors;
 #   12 V lamps need a transistor); buzzer GP15.
+#
+# 22 mm METAL INDICATOR LAMPS (soldered by the researcher on 2026-11-28, NOT yet electrically verified):
+#   LEFT   RED GP0 (pin 1)   YELLOW GP1 (pin 2)   GREEN GP2 (pin 4)    GND pin 3
+#   RIGHT  RED GP3 (pin 5)   YELLOW GP6 (pin 9)   GREEN GP7 (pin 10)   GND pin 8
+#   OUTPUTS_ENABLED below is False: these pins are configured as inputs and NEVER driven until the lamp
+#   current at 3.3 V has been measured. The RP2040 datasheet recommends at most about 12 mA per GPIO pin,
+#   and a lamp drawing more than that needs a transistor or MOSFET, not a wire to the pin. Set
+#   OUTPUTS_ENABLED = True only after that measurement.
 #
 # TF-Luna UART FRAME (Benewake manual; 115200 8N1 default): 9 bytes
 #   0x59 0x59 Dist_L Dist_H Amp_L Amp_H Temp_L Temp_H Checksum(low byte of sum of bytes 0..7); distance in cm.
@@ -24,15 +34,21 @@
 #       id 1/2/3, pos L/R/B (rear), dist_cm -1 if invalid, amp -1 if none
 #       status OK | WEAK | STALE (no valid frame for 300 ms) | NODATA (no byte ever) | BADFRAMES (bytes, no valid frame)
 #   $DIAG,<seq>,<ms>,<id>,<frames_ok>,<frames_bad>,<bytes>*HH      once per second per sensor
-# NO INPUT FROM THE APP: the Pico computes its own warning LEDs / buzzer from its TF-Luna distances (below), so
-# it keeps warning even without the PC. The app never writes to the Pico: data the firmware does not read would
-# fill the USB receive buffer, block the PC's write, and stop Ctrl-C from reaching the REPL (Thonny / mpremote).
+#   $IND,<left_color>,<left_on>,<right_color>,<right_on>,<enabled>*HH   once per second: lamp intent
+# WARNINGS ARE COMPUTED HERE: the Pico drives its own LEDs, buzzer and indicator lamps from its own TF-Luna
+# distances (below), so it keeps warning even when the PC is gone.
+# ONE COMMAND FROM THE APP, for testing one indicator output at a time (firmware 2.2 and later):
+#   $TEST,<channel>,<0|1>*HH       channel = left_red | left_yellow | left_green | right_* | all
+#       It only works while OUTPUTS_ENABLED is True, it expires after TEST_HOLD_MS so a lamp is never left
+#       on, and it never touches a sensor. The firmware now DRAINS its USB input every cycle, which is why
+#       the app may write at all: unread bytes would fill the receive buffer, block the PC's write and stop
+#       Ctrl-C from reaching the REPL (Thonny / mpremote). Nothing else sent by the app is acted on.
 #
 # STATUS: protocol/parsing logic is unit-tested on a PC and compiles with mpy-cross. Uploaded to the Pico on
 # 2026-11-27; its live output was not yet observed (devices were unplugged right after the upload).
 # Install: close the BANTAY app, open Thonny, File > Save as > Raspberry Pi Pico > main.py, reset the Pico.
 
-FW_VERSION = "2.1"
+FW_VERSION = "2.2"
 FRAME_LEN = 9
 STALE_MS = 300
 PERIOD_MS = 50
@@ -45,11 +61,22 @@ BUZZER_VOLUME = 1500            # PWM duty 0..65535 (~2 %): quiet on a passive p
 BUZZER_HZ = 2400
 
 # id, name, position, interface, pins  (positions: L left, R right, B rear/back)
+# The id is bound to the peripheral, not to the side: id 1 is always UART0, id 2 always UART1, id 3 always I2C0.
+# The side labels come from the researcher's cover test (see WIRING above) and must match backend/rangefinders.py.
 SENSORS = (
-    (1, "TF-Luna Left", "L", "UART0", "GP17"),
-    (2, "TF-Luna Right", "R", "UART1", "GP9"),
+    (1, "TF-Luna Right", "R", "UART0", "GP17"),
+    (2, "TF-Luna Left", "L", "UART1", "GP9"),
     (3, "TF-Luna Rear", "B", "I2C0", "GP4/GP5"),
 )
+POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"R": 1, "L": 2, "B": 3}
+
+# ---- 22 mm indicator lamps. OUTPUTS_ENABLED stays False until the lamp current has been MEASURED ----
+OUTPUTS_ENABLED = False
+LAMP_PINS = (("left_red", 0), ("left_yellow", 1), ("left_green", 2),
+             ("right_red", 3), ("right_yellow", 6), ("right_green", 7))
+IND_BLINK_MS = {1: 500, 2: 0, 3: 100}       # yellow blinks, red steady, critical red rapid (0 = steady)
+IND_REAR_MODE = "alternate"                 # both | alternate | off
+TEST_HOLD_MS = 5000                         # a $TEST override expires, so a lamp is never left on
 
 
 # ------------------------------------------------------------------ pure logic (unit-tested on a PC)
@@ -58,6 +85,18 @@ def nmea_checksum(body):
     for ch in body:
         cs ^= ord(ch)
     return "%02X" % cs
+
+
+def checksum_body(raw):
+    """Return the body of a '$body*HH' line when its XOR checksum matches, else "" (same rule as the app)."""
+    raw = raw.strip()
+    if not raw.startswith("$") or len(raw) < 4 or raw[-3] != "*":
+        return ""
+    body = raw[1:-3]
+    try:
+        return body if nmea_checksum(body) == raw[-2:].upper() else ""
+    except Exception:
+        return ""
 
 
 def line(body):
@@ -140,6 +179,68 @@ def led_on(level, now_ms):
     return (now_ms // (250, 125, 62)[min(level, 3) - 1]) % 2
 
 
+def lamp_blink(level, now_ms, phase=0):
+    """Non-blocking blink from the clock alone; 0 ms period means steady on."""
+    if level <= 0:
+        return True
+    period = IND_BLINK_MS.get(level, 0)
+    if period <= 0:
+        return True
+    return ((now_ms // period) + phase) % 2 == 0
+
+
+def lamp_plan(level_l, level_r, level_b, valid_l, valid_r, valid_b, now_ms, rear_mode=IND_REAR_MODE):
+    """Colour and on/off for both indicator lamps. Mirrors backend/indicators.py plan().
+
+    Priority is absolute: the higher level wins and the rear pattern can only RAISE a lamp. A lamp with no
+    valid data is OFF, never GREEN, because "safe" would be a claim its data does not support. A rear
+    CRITICAL is always shown on both lamps whatever the rear pattern setting is.
+    """
+    mode = rear_mode if valid_b else "off"
+    if level_b >= 3:
+        mode = "both" if rear_mode == "off" else rear_mode
+    out = {}
+    for i, (lamp, level, valid) in enumerate((("left", level_l, valid_l), ("right", level_r, valid_r))):
+        source = lamp
+        if mode != "off" and level_b > level:
+            level, valid, source = level_b, True, "rear"
+        if not valid and level <= 0:
+            out[lamp] = ("OFF", False, 0, source)
+            continue
+        phase = i if (mode == "alternate" and source == "rear") else 0
+        color = ("GREEN", "YELLOW", "RED", "RED")[min(max(level, 0), 3)]
+        out[lamp] = (color, bool(lamp_blink(level, now_ms, phase)), level, source)
+    return out
+
+
+def lamp_channels(plan, enabled=None):
+    """The six channel values. At most one colour per lamp, and all low while outputs are disabled."""
+    enabled = OUTPUTS_ENABLED if enabled is None else enabled
+    out = {}
+    for name, _pin in LAMP_PINS:
+        out[name] = False
+    if not enabled:
+        return out
+    for lamp in ("left", "right"):
+        color, on, _lvl, _src = plan[lamp]
+        if color != "OFF" and on:
+            out[lamp + "_" + color.lower()] = True
+    return out
+
+
+def parse_test_command(body):
+    """Decode a '$TEST,<channel>,<0|1>' body. Returns (channel, on) or None for anything else."""
+    f = body.split(",")
+    if len(f) != 3 or f[0] != "TEST":
+        return None
+    chan = f[1].strip().lower()
+    if chan != "all" and chan not in [n for n, _p in LAMP_PINS]:
+        return None
+    if f[2].strip() not in ("0", "1"):
+        return None
+    return chan, f[2].strip() == "1"
+
+
 def buzzer_on(level, now_ms):
     """Soft beep once a second (caution), twice a second (warning), quick triple (danger)."""
     if level == 1:
@@ -154,6 +255,7 @@ def buzzer_on(level, now_ms):
 
 # ------------------------------------------------------------------ hardware (only runs on the Pico)
 def main():
+    import sys
     import time
     from machine import I2C, Pin, UART, PWM
 
@@ -194,12 +296,33 @@ def main():
     buzzer = PWM(Pin(15))
     buzzer.freq(BUZZER_HZ)
     buzzer.duty_u16(0)
+    # SAFE STARTUP STATE for the 22 mm indicators. While OUTPUTS_ENABLED is False the pins are left as
+    # high-impedance inputs, so an unverified lamp is never driven, not even for an instant at boot.
+    lamps = {}
+    for name, pin in LAMP_PINS:
+        if OUTPUTS_ENABLED:
+            p = Pin(pin, Pin.OUT)
+            p.value(0)
+            lamps[name] = p
+        else:
+            lamps[name] = None
+            Pin(pin, Pin.IN)
+    # one-channel test from the app: $TEST,<channel>,<0|1>. It expires by itself after TEST_HOLD_MS.
+    stdin_poll, stdin_buf, test_chan, test_on, test_until = None, "", None, False, 0
+    try:
+        import select
+        stdin_poll = select.poll()
+        stdin_poll.register(sys.stdin, select.POLLIN)
+    except Exception as e:                      # without stdin polling the lamps still work, tests do not
+        print(line("ERR,stdin,0,%s" % str(e).replace(",", ";")))
     levels = {1: 0, 2: 0, 3: 0}
+    valid = {1: False, 2: False, 3: False}
     seq = 0
     t0 = time.ticks_ms()
     next_out, next_diag, next_boot, next_i2c = t0, t0, time.ticks_add(t0, BOOT_MS), t0
 
-    while True:
+    try:
+      while True:
         now = time.ticks_ms()
         for sid, src in sources.items():
             try:
@@ -217,11 +340,43 @@ def main():
         for s_ in SENSORS:                # warning levels from the Pico's own sensors
             cm, _amp, st = parsers[s_[0]].reading(now, time.ticks_diff)
             levels[s_[0]] = level_for(cm, st)
+            valid[s_[0]] = st == "OK" and cm >= 0
         overall = max(levels.values())
-        leds["L"].value(led_on(levels[1], now))
-        leds["R"].value(led_on(levels[2], now))
+        leds["L"].value(led_on(levels[POS_ID["L"]], now))     # by side, not by peripheral id
+        leds["R"].value(led_on(levels[POS_ID["R"]], now))
         leds["S"].value(led_on(overall, now))         # status LED also covers the rear sensor
         buzzer.duty_u16(BUZZER_VOLUME if buzzer_on(overall, now) else 0)
+
+        # ---- app input: drained every cycle so it can never fill the USB receive buffer ----
+        if stdin_poll is not None:
+            while stdin_poll.poll(0):
+                ch = sys.stdin.read(1)
+                if not ch:
+                    break
+                if ch == "\n" or ch == "\r":
+                    body = checksum_body(stdin_buf)
+                    stdin_buf = ""
+                    cmd = parse_test_command(body) if body else None
+                    if cmd:
+                        test_chan, test_on = cmd
+                        test_until = time.ticks_add(now, TEST_HOLD_MS)
+                elif len(stdin_buf) < 64:
+                    stdin_buf += ch
+                else:
+                    stdin_buf = ""                       # overlong junk: drop it, keep reading
+        if test_chan is not None and time.ticks_diff(now, test_until) >= 0:
+            test_chan, test_on = None, False             # the override expired: back to measured warnings
+
+        # ---- 22 mm indicator lamps ----
+        plan = lamp_plan(levels[POS_ID["L"]], levels[POS_ID["R"]], levels[POS_ID["B"]],
+                         valid[POS_ID["L"]], valid[POS_ID["R"]], valid[POS_ID["B"]], now)
+        chans = lamp_channels(plan)
+        if test_chan is not None:
+            for name, _pin in LAMP_PINS:                 # a test drives ONE channel and nothing else
+                chans[name] = test_on and (test_chan == "all" or test_chan == name)
+        for name, _pin in LAMP_PINS:
+            if lamps[name] is not None:
+                lamps[name].value(1 if chans[name] else 0)
 
         if time.ticks_diff(now, next_out) >= 0:
             next_out = time.ticks_add(now, PERIOD_MS)
@@ -236,10 +391,22 @@ def main():
                 sid = s[0]
                 p = parsers[sid]
                 print(line("DIAG,%d,%d,%d,%d,%d,%d" % (seq, now, sid, p.frames_ok, p.frames_bad, p.bytes)))
+            # lamp INTENT, so the app can show what the Pico is driving without claiming a lamp is lit
+            print(line("IND,%s,%d,%s,%d,%d" % (plan["left"][0], 1 if chans.get("left_" + plan["left"][0].lower()) else 0,
+                                               plan["right"][0], 1 if chans.get("right_" + plan["right"][0].lower()) else 0,
+                                               1 if OUTPUTS_ENABLED else 0)))
         if time.ticks_diff(now, next_boot) >= 0:
             next_boot = time.ticks_add(now, BOOT_MS)
             print(boot_line())
         time.sleep_ms(1)
+    finally:
+        # SAFE SHUTDOWN STATE: every lamp, LED and the buzzer off, whatever stopped the loop.
+        for _name, _pin in LAMP_PINS:
+            if lamps.get(_name) is not None:
+                lamps[_name].value(0)
+        for _k in leds:
+            leds[_k].value(0)
+        buzzer.duty_u16(0)
 
 
 if __name__ == "__main__":

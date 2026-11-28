@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Frame, fmt, LEVEL_COLOR, LEVEL_NAME, lidarState, POS_NAME, RF, TFLSensor, useLive } from "../api";
+import { Frame, fmt, LEVEL_COLOR, LEVEL_NAME, lidarState, MOTION_LABEL, POS_NAME, RF, TFLSensor, useLive } from "../api";
 import { BEAM_COLOR, drawEgoBike } from "../ScanCanvas";
 import { Header } from "./Views";
 
@@ -119,18 +119,37 @@ export default function VehicleView() {
         <div className="grid" style={{ gap: 10, alignContent: "start" }}>
           {(["front", "left", "right", "rear"] as const).map((side) => {
             const v = mon?.sides[side];
+            const risk = s?.alert?.risk?.sides?.[side];
+            const pos = side === "left" ? "L" : side === "right" ? "R" : side === "rear" ? "B" : null;
+            const rate = pos ? s?.alert?.motion?.sensors?.[pos] : undefined;
+            const closing = risk?.closing_mps ?? null;
             return (
               <div key={side} className="card" style={{ padding: "12px 16px", borderColor: v?.level ? LEVEL_COLOR[v.level] : undefined }}>
                 <div className="spread">
                   <b style={{ textTransform: "uppercase", letterSpacing: ".1em", fontSize: 12 }}>{side}</b>
-                  <span className="chip" style={{ color: LEVEL_COLOR[v?.level ?? 0], borderColor: LEVEL_COLOR[v?.level ?? 0] }}>{v?.label ?? "—"}</span>
+                  <span className="row" style={{ gap: 6 }}>
+                    {risk && risk.risk !== v?.label && <span className="chip" title={risk.why}>risk {risk.risk}</span>}
+                    <span className="chip" style={{ color: LEVEL_COLOR[v?.level ?? 0], borderColor: LEVEL_COLOR[v?.level ?? 0] }}>{v?.label ?? "—"}</span>
+                  </span>
                 </div>
                 <div className="mono" style={{ fontSize: 20, fontWeight: 700, marginTop: 4 }}>
                   {v?.nearest_m != null ? `${v.nearest_m.toFixed(2)} m` : v?.valid === false ? "no data" : "clear"}</div>
-                <div className="faint" style={{ fontSize: 11.5 }}>
+                <div className="kv" style={{ fontSize: 11.5, marginTop: 6 }}>
+                  <span>Previous valid</span><span className="mono">{rate?.prev_m != null ? `${rate.prev_m.toFixed(2)} m` : "—"}</span>
+                  <span>Closing speed</span><span className="mono">
+                    {closing != null ? `${closing > 0 ? "+" : ""}${closing.toFixed(2)} m/s` : "UNAVAILABLE"}</span>
+                  <span>Movement</span><span>{MOTION_LABEL[risk?.motion ?? "UNKNOWN"] ?? risk?.motion}</span>
+                  <span>Time to collision</span><span className="mono">{risk?.ttc_s != null ? `${risk.ttc_s.toFixed(1)} s` : "UNAVAILABLE"}</span>
+                  {risk?.category && <><span>Object class</span><span>{risk.category}{risk.class_method ? ` (${risk.class_method})` : ""}</span></>}
+                  {risk?.track_id != null && <><span>Track</span><span className="mono">#{risk.track_id}</span></>}
+                  {risk?.path_conflict && <><span>Path</span><span>enters the vehicle corridor</span></>}
+                </div>
+                <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>
+                  {closing == null && rate?.unavailable ? `No closing speed: ${rate.unavailable}. ` : ""}
                   {v?.source ? `nearest from ${v.source}` : v?.valid === false
                     ? (side === "front" ? "no fresh LiDAR data (the front has no TF-Luna)" : "no fresh reading from this side — this is not a confirmed clear road")
-                    : "nothing within range"}</div>
+                    : "nothing within range"}
+                </div>
               </div>);
           })}
           <div className="faint" style={{ fontSize: 11.5 }}>

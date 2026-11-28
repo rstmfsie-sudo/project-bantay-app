@@ -57,25 +57,39 @@ T-mini Plus: 4.8–5.2 V. Use a USB port or powered hub that can supply the moto
 
 ## Three TF-Luna sensors on the Pico W (vehicle monitoring)
 
-### Wiring: confirmed on the real Pico (2026-11-27)
+### Wiring: pins confirmed on the real Pico (2026-11-27), sides corrected (2026-11-28)
 The researcher reported Left GP17, Right GP9, Rear GP4/GP5. On those numbers alone, GP5 and GP9 looked like a
 UART1 conflict (both are UART1 RX pins). Before uploading anything, the program already on the Pico was read
-back (saved in `firmware/pico_backup/main_before_v2_2026-11-27.py`). It shows the real configuration:
+back (saved in `firmware/pico_backup/main_before_v2_2026-11-27.py`). It shows the real configuration.
 
-| Sensor | Interface | Pins |
-|---|---|---|
-| 1 · TF-Luna Left | UART mode, **UART0** | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX |
-| 2 · TF-Luna Right | UART mode, **UART1** | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX |
-| 3 · TF-Luna Rear | **I2C mode**, **I2C0**, address 0x10 | GP4 SDA, GP5 SCL (TF-Luna pin 5 grounded) |
+On 2026-11-28 the **side labels were found to be the wrong way round** and were corrected. The researcher ran a
+cover test: covering the sensor physically on the **right** made the **GP17** reading drop, and covering the
+**left** one made **GP9** drop. Until then both the firmware and the app called UART0 the left sensor. The pin
+numbers never changed; only which side each one is mounted on.
 
+| Sensor | Side | Interface | Pins | Physical pins |
+|---|---|---|---|---|
+| 1 | **Right** | UART mode, **UART0** | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX | 21, 22 |
+| 2 | **Left** | UART mode, **UART1** | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX | 11, 12 |
+| 3 | Rear | **I2C mode**, **I2C0**, address 0x10 | GP4 SDA, GP5 SCL (TF-Luna pin 5 grounded) | 6, 7 |
+
+Sensor ground: physical pin 23. TF-Luna supply through the existing HW-131 arrangement, reported working.
 Every sensor has its own peripheral, so there is **no pin or address conflict and no rewiring is needed**.
 
-**Live test with the old program (2026-11-27), 6 s:**
-- Sensor 1: 25/25 readings, 34 to 38 cm, amplitude about 430.
-- Sensor 2: 25/25 readings, 3.94 to 3.98 m, amplitude about 980.
-- Sensor 3 (I2C): 25/25 readings, 32 to 41 cm.
+The id↔side mapping appears in exactly two places and a test (`tests/test_vehicle_tfluna.py`) asserts they are
+equal, because `parse_line` rejects every reading whose id and position disagree:
+`firmware/pico_rangefinders/main.py` `SENSORS` and `backend/rangefinders.py` `SENSORS`.
 
-The firmware also uses LEDs on GP18 / GP19 / GP20 and a buzzer on GP15.
+**Re-check it after mounting:** Hardware → *Which sensor is on which side?* runs an 8-second cover test and
+reports which sensor's own reading changed. That proves which beam was covered; whether the label is right
+still depends on covering the side you believe you covered.
+
+**Live test with the old program (2026-11-27), 6 s** (sides as labelled *then*, i.e. before the correction):
+- Sensor 1 (UART0, now called Right): 25/25 readings, 34 to 38 cm, amplitude about 430.
+- Sensor 2 (UART1, now called Left): 25/25 readings, 3.94 to 3.98 m, amplitude about 980.
+- Sensor 3 (I2C, Rear): 25/25 readings, 32 to 41 cm.
+
+The firmware also uses LEDs on GP18 (left) / GP19 (right) / GP20 (status) and a buzzer on GP15.
 
 ### TF-Luna facts
 - **Verified on the Benewake product page:** interfaces UART / I/O / I2C, range 0.2 to 8 m,
@@ -94,15 +108,83 @@ The firmware also uses LEDs on GP18 / GP19 / GP20 and a buzzer on GP15.
   - The id must match its position (1 = L, 2 = R, 3 = B). The app rejects anything else.
 - **Other lines:** `$DIAG,...` once per second, and `$BOOT,...` at start and every 10 s.
 - **Checksum:** NMEA-style XOR of the characters between `$` and `*`.
-- **App to Pico: nothing.** The link is read-only in both the firmware and `backend/rangefinders.py`: the Pico
-  computes its own LED and buzzer levels from its own distances, so it keeps warning without the PC, and the app
-  never writes (unread input would fill the Pico's USB receive buffer and block Ctrl-C from reaching the REPL).
-  An earlier draft of this document described an `!A,<left>,<right>,<overall>` command; no such command exists.
+- **Lamp intent:** `$IND,<left_colour>,<left_on>,<right_colour>,<right_on>,<enabled>*HH` once a second.
+- **App to Pico: one command only.** The Pico computes its own LED, buzzer and indicator levels from its own
+  distances, so it keeps warning without the PC. The single exception is `$TEST,<channel>,<0|1>*HH`, used to
+  light one indicator output for its physical test (firmware 2.2 and later, which drains its USB input every
+  cycle for exactly this reason; before 2.2 the link was read-only and unread input would have filled the
+  Pico's receive buffer and blocked Ctrl-C from reaching the REPL). An earlier draft of this document
+  described an `!A,<left>,<right>,<overall>` command; no such command has ever existed.
 
 ### One shared USB connection
 All three TF-Luna sensors reach the app through the Pico's **single** USB serial link. They have no USB
 connections of their own, so disconnecting the Pico (Hardware → Disconnect) takes all three offline at once.
 The app shows them as three sensors on one shared link, with each sensor's own freshness and frame counters.
+
+
+## Two 22 mm metal indicator lamps — SOLDERED / TEST PENDING
+
+Two three-colour 22 mm metal indicator lamps, rated 3–6 V, soldered to the Pico on 2026-11-28 by the
+researcher. **No lamp has been lit from the Pico and no electrical measurement has been taken**, so every
+channel is recorded as TEST_PENDING and both the app (`ind_outputs_enabled`, default off) and the firmware
+(`OUTPUTS_ENABLED = False`) keep the outputs disabled. While disabled the firmware leaves those pins as
+high-impedance inputs, so nothing is driven even for an instant at boot.
+
+| Lamp | Colour | GPIO | Physical pin | Status |
+|---|---|---|---|---|
+| Left | RED | GP0 | 1 | SOLDERED / TEST PENDING |
+| Left | YELLOW | GP1 | 2 | SOLDERED / TEST PENDING |
+| Left | GREEN | GP2 | 4 | SOLDERED / TEST PENDING |
+| Left | GROUND | GND | 3 | SOLDERED |
+| Right | RED | GP3 | 5 | TEST PENDING |
+| Right | YELLOW | GP6 | 9 | TEST PENDING |
+| Right | GREEN | GP7 | 10 | TEST PENDING |
+| Right | GROUND | GND | 8 | CONNECTED / VERIFY |
+
+None of these pins collides with a sensor interface (UART0 GP16/17, UART1 GP8/9, I2C0 GP4/5), with the
+existing LEDs and buzzer (GP18–GP20, GP15) or with the provisional TFT map (GP10–GP15).
+
+### Before enabling an output: measure the current
+The RP2040 datasheet recommends **no more than about 12 mA per GPIO pin**. A 22 mm indicator rated 3–6 V has
+its own internal resistor sized for roughly 5 V, so at the Pico's 3.3 V it draws less than its rating and
+glows dimmer — possibly under 12 mA, possibly not. **This has not been measured.** Put a multimeter in series
+with one lamp across 3.3 V and read the current:
+
+- about 10 mA or less: a direct GPIO connection is acceptable;
+- above about 12 mA: drive it through a small NPN transistor or a logic-level MOSFET instead;
+- no internal resistor at all: never connect it directly — that destroys the lamp and possibly the pin.
+
+Then tick both boxes in Hardware → *22 mm indicator lamps* and set `OUTPUTS_ENABLED = True` in the firmware.
+
+### What the lamps show
+| Lamp state | Meaning |
+|---|---|
+| GREEN steady | that side is clear **and** its data is valid and fresh |
+| YELLOW blinking | WARNING on that side |
+| RED steady | DANGER on that side |
+| RED rapid blink | CRITICAL on that side |
+| OFF | no valid fresh data for that side — never GREEN, because "safe" would be a claim the data does not support |
+
+The rear sensor has no lamp of its own, so a rear warning is shown on both lamps in a configurable pattern
+(`ind_rear_mode`: alternate / both / off). A rear **CRITICAL is always shown on both lamps** whatever that
+setting is, and no lower-priority event can overwrite it. At most one colour per lamp is ever driven, so the
+lamps cannot contradict themselves. Blinking is a pure function of the clock, so it never delays acquisition.
+Startup and shutdown both leave every channel low.
+
+The **Pico computes the lamp states from its own TF-Luna readings**, so the lamps keep warning with the laptop
+unplugged. The app shows the same intent (`alert.indicators`) and `tests/test_indicators.py` asserts that the
+app and the firmware agree on every combination of levels. The firmware publishes its intent once a second as
+`$IND,<left_colour>,<left_on>,<right_colour>,<right_on>,<enabled>*HH`.
+
+### One command from the app (firmware 2.2 and later)
+`$TEST,<channel>,<0|1>*HH` drives **one** channel for the physical test of that output, where channel is
+`left_red`, `left_yellow`, `left_green`, `right_red`, `right_yellow`, `right_green` or `all`. It is refused
+while the outputs are disabled, it expires after 5 s so a lamp is never left on, and it never touches a
+sensor. This is the only thing the app ever writes to the Pico, and firmware 2.2 drains its USB input every
+cycle for it — earlier firmware never read input, so the app refuses to write to anything below 2.2.
+
+Recording a result is a separate, manual step: Hardware → *It lit* / *Fault* per channel. **Nothing else can
+set a channel to TESTED**, and the app reports the indicators as verified only when all six have been.
 
 ## TFT SPI display, 240 × 320 — PLANNED / NOT FUNCTIONAL
 

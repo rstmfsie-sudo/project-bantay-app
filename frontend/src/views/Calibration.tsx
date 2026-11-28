@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, CAL_STATUS_LABEL, CAL_STATUS_TONE, CalJob, CalRunRow, CalStatus, Config, fmt, POS_NAME, Profile, useLive, useToast } from "../api";
-import { Header, ago } from "./Views";
+import { Header, ObservationsCard, ago } from "./Views";
 
 /** Dedicated calibration workspace.
  *
@@ -437,6 +437,7 @@ export default function Calibration() {
         </>
       )}
 
+      {tab === "field" && <div style={{ marginTop: 14 }}><ObservationsCard /></div>}
       {tab === "geometry" && <GeometryTab cfg={cfg} patch={patch} />}
       {tab === "lidar" && <LidarTab cfg={cfg} patch={patch} />}
       {tab === "profiles" && <ProfilesTab onApplied={() => { api<Config>("/api/config").then(setCfg); reload(); }} />}

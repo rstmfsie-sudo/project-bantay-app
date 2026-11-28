@@ -54,17 +54,33 @@ Tests: `.venv\Scripts\python -m pytest tests`
 ## Three TF-Luna range finders (Raspberry Pi Pico W)
 
 Flash `firmware/pico_rangefinders/main.py` to the Pico as `main.py` with Thonny (close the app first).
-Wiring, read back from the program that was on the Pico on 2026-11-27 and confirmed by a live test in which all
-three sensors answered:
+Pins read back from the program that was on the Pico on 2026-11-27 and confirmed by a live test in which all
+three sensors answered. The **side labels were corrected on 2026-11-28** after a cover test: covering the right
+sensor dropped the GP17 reading and covering the left one dropped GP9, the opposite of what the code said until
+then. Hardware → *Which sensor is on which side?* re-runs that test after the sensors are mounted.
 
-| Sensor | Interface | Pins |
-|---|---|---|
-| Left | UART0 | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX |
-| Right | UART1 | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX |
-| Rear | I2C0, address 0x10 | GP4 SDA, GP5 SCL |
+| Sensor | Interface | Pins | Physical pins |
+|---|---|---|---|
+| **Right** | UART0 | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX | 21, 22 |
+| **Left** | UART1 | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX | 11, 12 |
+| Rear | I2C0, address 0x10 | GP4 SDA, GP5 SCL | 6, 7 |
 
-Each sensor has its own peripheral, so there is no pin or address conflict. The firmware also drives warning
-LEDs (GP18/19/20) and a quiet buzzer (GP15) from its own distances, and the app never writes to the Pico.
+Each sensor has its own peripheral, so there is no pin or address conflict. Sensor ground is physical pin 23.
+The firmware also drives warning LEDs (GP18/19/20), a quiet buzzer (GP15) and the two 22 mm indicator lamps
+from its own distances, so it keeps warning with the laptop unplugged. The app writes exactly one thing to the
+Pico: `$TEST,<channel>,<0|1>` to light one indicator output for its physical test.
+
+## Two 22 mm indicator lamps — soldered, TEST PENDING
+
+Left lamp RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin 3); right lamp RED GP3 / YELLOW GP6 / GREEN GP7
+(ground pin 8). GREEN means that side is clear *and* its data is fresh, YELLOW a WARNING, RED a DANGER and
+rapid red a CRITICAL; a side with no valid data is OFF, never GREEN. A rear warning appears on both lamps,
+and a rear CRITICAL always does.
+
+**No lamp has been lit and no current has been measured**, so every channel reads TEST_PENDING and the outputs
+are disabled in both the app and the firmware. The RP2040 datasheet recommends at most about 12 mA per GPIO
+pin: measure the lamp current at 3.3 V with a multimeter in series before enabling an output, and use a
+transistor or MOSFET above that. See `docs/HARDWARE.md`.
 
 All three sensors reach the app over the Pico's **single** USB serial link; they have no USB connections of
 their own. The app finds the Pico by USB VID, shows each sensor's own status and freshness, and draws the three
@@ -96,7 +112,10 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 | `backend/pointnet.py` | optional PointNet-style neural classifier (PyTorch, CPU) |
 | `backend/tracking.py` | Kalman tracking, TTC and risk levels (proposal thresholds) |
 | `backend/vehicle.py` | vehicle/plot frames, clearance from the body, per-side nearest obstacle (measurement) |
-| `backend/alerting.py` | the four alert levels, hysteresis, temporal filtering, Traffic Mode, audio scheduling |
+| `backend/alerting.py` | the four alert levels, hysteresis, temporal filtering, risk state, Traffic Mode, audio scheduling |
+| `backend/motion.py` | closing speed (radial range rate), motion state, time to collision, path conflict |
+| `backend/indicators.py` | what the two 22 mm lamps should show, with priority and non-blocking blink |
+| `backend/motionnet.py` | optional PyTorch GRU for movement state, trained on simulated data only |
 | `backend/calibration.py` | statistics, correction models and calibration status for the TF-Lunas |
 | `backend/optimize.py` | measured CPU/memory and the visualization budget of each optimization profile |
 | `backend/db.py` | SQLite: detections and labeled samples |
@@ -130,6 +149,16 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
   vehicle-safety limits.
 - CPU and memory figures need `psutil`. Without it they are shown as "not measured" rather than estimated.
 - The TFT SPI display is not implemented.
+- **Closing speed is a radial range rate.** A TF-Luna measures distance along one beam; it cannot tell a
+  vehicle driving straight at it from one crossing the beam at an angle, and it never identifies an object, so
+  it reports only stationary / approaching / receding / uncertain. Passing, parallel and crossing come from a
+  tracked 2-D LiDAR cluster. Every estimate can come back UNAVAILABLE, and does whenever the data does not
+  support one.
+- **The movement model is trained on simulated data only.** The database holds no real movement labels, so its
+  accuracy is accuracy on digital-twin objects. On that data the non-ML baseline scores as well or better, so
+  the model is off by default and the deterministic path keeps control of every warning.
+- **The indicator lamps have never been lit.** Electrically unverified, outputs disabled, every channel
+  TEST_PENDING.
 
 ## Alerts, modes and calibration
 
@@ -140,8 +169,16 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 - **Audible warning:** one pattern per level, scheduled in the backend at the level's own repeat interval, so a
   beep never plays per sensor packet. Volume, beep length and intervals are configurable, with a test button in
   Settings. Muting silences the sound only; detection and the visual warnings are unaffected.
-- **Traffic Mode:** holds back repeats of stable WARNING/DANGER sounds, and escalates at once on rapid closing,
-  a new obstacle or a threshold crossing. CRITICAL is never held.
+- **Closing speed:** per range finder beam, from a short window of timestamped distances, with outlier
+  rejection, gap and staleness checks and target-change detection. It is reported with its own motion state
+  and an optional time to collision, or as UNAVAILABLE with the reason.
+- **Risk is a separate output from the measured level.** It may be higher (an object closing fast at WARNING
+  distance reads as DANGER risk), it is UNKNOWN where there is no valid measurement, and it is never lower
+  than the measured level. Object class, motion state and risk state are three distinct values.
+- **Traffic Mode:** holds back repeats of stable WARNING/DANGER sounds while nothing is approaching, and
+  escalates at once on rapid closing, a new obstacle, a threshold crossing or a path that enters the vehicle
+  corridor. CRITICAL is never held. The vehicle's own movement is reported as UNKNOWN, because nothing
+  measures it.
 - **Optimization Mode** (Auto / Performance / Balanced / High quality): changes only the visualization budget
   (frame rate, displayed background points, trail length, decorative effects) and how often optional analytics
   refresh. Acquisition, detection, tracking and the alert state machine always run at full rate.

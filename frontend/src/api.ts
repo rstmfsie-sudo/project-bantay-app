@@ -39,6 +39,8 @@ export type Status = {
   calibration: Record<string, CalStatus>;
   cal_job: CalJob;
   traffic_mode: boolean;
+  indicators: IndicatorState;
+  motion_model: MotionModel;
   tft: { status: string; implementation: string; controller: string; verified: boolean;
     pins: Record<string, string>; conflict: string };
   source: string; recording: boolean;
@@ -106,11 +108,89 @@ export type AlertAudio = {
 };
 export type SideAlert = { side: string; level: number; label: string; raw_level: number;
   nearest_m: number | null; valid: boolean; changed_t: number };
+/** Closing speed of one range finder beam. `closing_mps` is a RADIAL range rate, positive while the range
+ * shrinks; it is null whenever the window does not support an estimate, and `unavailable` says why. */
+export type MotionSensor = {
+  sensor: string; closing_mps: number | null; state: string; unavailable: string | null;
+  samples: number; rms_m: number | null; prev_m: number | null; continuity: number;
+  target_changes: number; last_valid_t: number | null;
+};
+export type TrackMotion = {
+  state: string; closing_mps: number | null; tangential_mps: number | null; unavailable: string | null;
+  ttc_s: number | null; path_conflict?: boolean; side?: string;
+};
+/** Risk is a SEPARATE output from the measured level: it may be higher, may be UNKNOWN where there is no
+ * measurement, and is never lower than the measured level. */
+export type SideRisk = {
+  side: string; risk: string; why: string; motion: string; closing_mps: number | null; ttc_s: number | null;
+  path_conflict: boolean; category: string | null; class_method: string | null; confidence: number | null;
+  track_id: number | null;
+};
+export type LampState = { color: string; on: boolean; level: number; blink: boolean; source: string };
+export type IndicatorOutput = { channel: string; lamp: string; color: string; gpio: string; pin: number;
+  ground: string; status: string; tested: boolean };
+export type IndicatorState = {
+  outputs: Record<string, IndicatorOutput>; outputs_enabled: boolean; tested_channels: string[];
+  verified: boolean; electrical_check: string; note: string;
+  plan?: { left: LampState; right: LampState; rear_mode: string; rear_level: number; outputs_enabled: boolean } | null;
+  pico_reported?: { left: string; left_on: boolean; right: string; right_on: boolean; enabled: boolean; t: number } | null;
+  firmware?: string | null; rear_mode: string; blink_ms: { warning: number; danger: number; critical: number };
+};
+export const IND_STATUS = ["WIRED", "SOLDERED", "TEST_PENDING", "TESTED", "FAULT", "UNAVAILABLE"] as const;
+export type MotionModel = {
+  status: string; message: string; torch: boolean; enabled: boolean; used_for: string;
+  version?: string | null; labels?: string[]; features?: string[]; schema_version?: number;
+  seq_len?: number; training_data?: string; method?: string; trained_at?: number | null;
+  checksum?: string | null; model_bytes?: number | null; validated: boolean; min_confidence?: number;
+  note?: string;
+  evaluation?: { accuracy: number | null; n: number; labels: string[]; confusion_matrix: number[][];
+    per_class: Record<string, { precision: number | null; recall: number | null; f1: number | null;
+      support: number; false_negatives: number; false_positives: number }>;
+    approaching_recall: number | null; approaching_false_negative_rate: number | null; note: string } | null;
+  baseline?: { accuracy: number | null; approaching_recall: number | null; what?: string } | null;
+  balance?: { counts: Record<string, number>; missing: string[]; imbalance_ratio: number | null; warning: string } | null;
+  inference?: { ms_per_sample: number; device: string; measured_on: string } | null;
+  config?: Record<string, number | boolean> | null;
+  recommendation?: { use_model: boolean; why: string; model_accuracy?: number; baseline_accuracy?: number } | null;
+  job?: { running: boolean; progress: number; message: string; phase: string } | null;
+};
+export type Observation = {
+  id: number; ts: number; sensor: string | null; side: string;
+  measured_m: number | null; measured_raw_m: number | null; measured_prev_m: number | null;
+  measured_source: string | null; derived_closing_mps: number | null; derived_motion: string | null;
+  derived_risk: string | null; derived_level: number | null; derived_ttc_s: number | null;
+  track_id: number | null; actual_target: string | null; actual_motion: string | null;
+  actual_distance_m: number | null; actual_behaviour: string | null; model_category: string | null;
+  model_method: string | null; model_confidence: number | null; model_motion: string | null;
+  model_version: string | null; environment: string | null; lighting: string | null;
+  weather: string | null; quality: string | null; notes: string | null;
+};
+export type IdentifyJob = {
+  running: boolean; progress: number; message: string; changed: string | null;
+  sensors: Record<string, { sensor: string; label: string; n: number; valid: number;
+    baseline_m: number | null; min_m: number | null; drop_m: number | null; lost_signal: boolean }>;
+};
+export type Benchmark = {
+  cycles: number; measured: Record<string, number | null | string>; scan_processing_ms: number | null;
+  dropped_scans: number; note: string;
+  process?: { cpu_percent: number | null; rss_mb: number | null; available: boolean; note: string } | null;
+};
+export const MOTION_LABEL: Record<string, string> = {
+  STATIONARY: "Stationary", APPROACHING: "Approaching", RECEDING: "Moving away", PASSING: "Passing",
+  PARALLEL: "Moving parallel", CROSSING: "Crossing", UNCERTAIN: "Not determined", UNKNOWN: "Unknown",
+};
+export const RISK_TONE: Record<string, "ok" | "warn" | "bad" | ""> = {
+  SAFE: "ok", WARNING: "warn", DANGER: "bad", CRITICAL: "bad", UNKNOWN: "",
+};
 export type Alert = {
   L: number; R: number; S: number; reasons: string[]; monitor?: Monitor | null;
   level?: number; label?: string; sides?: Record<string, SideAlert>; audio?: AlertAudio;
-  traffic?: { enabled: boolean; escalation: string[]; note: string };
+  traffic?: { enabled: boolean; escalation: string[]; calm?: boolean; holding?: boolean;
+    vehicle_motion?: string; note: string };
   thresholds?: Record<string, { warning: number; danger: number; critical: number }>;
+  risk?: { sides: Record<string, SideRisk>; overall: string; worst_side: string; note: string };
+  motion?: { sensors: Record<string, MotionSensor>; tracks: Record<string, TrackMotion> };
+  indicators?: { left: LampState; right: LampState; rear_mode: string; rear_level: number; outputs_enabled: boolean };
 };
 /** One TF-Luna as the app sees it. `m` is only set while the reading is fresh AND valid. */
 export type TFLSensor = {

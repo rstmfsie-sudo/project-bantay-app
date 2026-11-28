@@ -3,6 +3,8 @@
 Automated software tests through the FastAPI test client. The configured ports point at a device that cannot
 exist (conftest), so no real LiDAR or Pico is opened and no hardware result is implied.
 """
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -69,10 +71,11 @@ def test_calibration_collect_records_a_run_with_its_raw_readings(cl, monkeypatch
     r = cl.post("/api/calibration/collect", json={"sensor": "L", "reference_m": 2.0, "duration_s": 1.0,
                                                   "environment": "indoor", "target_material": "cardboard"})
     assert r.status_code == 200 and r.json()["running"] is True
-    for _ in range(100):                                           # the run is 1 s long
+    for _ in range(100):                                           # the run is 1 s long: wait, do not spin
         job = cl.get("/api/calibration").json()["job"]
         if not job["running"]:
             break
+        time.sleep(0.05)
     assert job["running"] is False and job["n"] > 0
     runs = cl.get("/api/calibration/runs?raw=true").json()
     row = next(x for x in runs if x["id"] == job["run_id"])
@@ -86,9 +89,10 @@ def test_two_runs_then_a_piecewise_correction_changes_the_reported_distance(cl, 
     for raw, ref in ((0.95, 1.0), (2.80, 3.0)):
         monkeypatch.setattr(engine.rf, "raw_readings", lambda now=None, v=raw: {"L": v})
         cl.post("/api/calibration/collect", json={"sensor": "L", "reference_m": ref, "duration_s": 1.0})
-        for _ in range(100):
+        for _ in range(100):                                       # the run is 1 s long: wait, do not spin
             if not cl.get("/api/calibration").json()["job"]["running"]:
                 break
+            time.sleep(0.05)
     r = cl.post("/api/calibration/correction", json={"sensor": "L", "mode": "piecewise"})
     assert r.status_code == 200
     st = r.json()
@@ -161,3 +165,149 @@ def test_alert_history_endpoint(cl):
     d = cl.get("/api/alerts?min_level=3").json()
     assert d["total"] >= 1 and d["rows"][0]["label"] == "CRITICAL"
     assert cl.get("/api/alerts.csv").status_code == 200
+
+
+# ----------------------------------------------------------------------------- side identification (cover test)
+def test_identify_reports_the_sensor_whose_reading_dropped(cl, monkeypatch):
+    """SOFTWARE TEST with injected values: no sensor is covered and nothing here is a hardware measurement."""
+    t0 = time.time()
+    def fake(now=None):
+        covered = time.time() - t0 > 1.0        # after 1 s a hand "covers" the sensor on UART1 (labelled left)
+        return {"L": 0.08 if covered else 2.50, "R": 2.00, "B": 3.00}
+    monkeypatch.setattr(engine.rf, "raw_readings", fake)
+
+    r = cl.post("/api/hardware/identify", json={"duration_s": 3.0, "drop_m": 0.3})
+    assert r.status_code == 200 and r.json()["running"] is True
+    for _ in range(200):
+        job = cl.get("/api/hardware/identify").json()
+        if not job["running"]:
+            break
+        time.sleep(0.05)
+    assert job["running"] is False
+    assert job["changed"] == "L", job["message"]
+    assert job["sensors"]["L"]["label"] == "TF-Luna Left"
+    assert job["sensors"]["L"]["drop_m"] == pytest.approx(2.42, abs=0.01)
+    assert job["sensors"]["R"]["drop_m"] == pytest.approx(0.0, abs=0.01)   # untouched sensors must not "change"
+    assert job["sensors"]["B"]["drop_m"] == pytest.approx(0.0, abs=0.01)
+
+
+def test_identify_says_so_when_nothing_changed(cl, monkeypatch):
+    monkeypatch.setattr(engine.rf, "raw_readings", lambda now=None: {"L": 2.0, "R": 2.0, "B": 2.0})
+    cl.post("/api/hardware/identify", json={"duration_s": 2.0})
+    for _ in range(200):
+        job = cl.get("/api/hardware/identify").json()
+        if not job["running"]:
+            break
+        time.sleep(0.05)
+    assert job["changed"] is None and "no sensor changed" in job["message"]
+
+
+def test_identify_rejects_a_silly_duration(cl):
+    assert cl.post("/api/hardware/identify", json={"duration_s": 0.5}).status_code == 400
+    assert cl.post("/api/hardware/identify", json={"duration_s": 999}).status_code == 400
+
+
+# ----------------------------------------------------------------------------- indicator lamps
+def test_indicator_state_claims_nothing_about_untested_lamps(cl):
+    s = cl.get("/api/indicators").json()
+    assert s["outputs_enabled"] is False and s["verified"] is False and s["tested_channels"] == []
+    assert all(v["status"] == "TEST_PENDING" for v in s["outputs"].values())
+    assert "12 mA" in s["electrical_check"]
+    assert s["outputs"]["left_red"]["gpio"] == "GP0" and s["outputs"]["right_green"]["pin"] == 10
+
+
+def test_indicator_test_is_refused_while_the_outputs_are_disabled(cl):
+    r = cl.post("/api/indicators/test", json={"channel": "left_red", "on": True})
+    assert r.status_code == 400 and "disabled" in r.json()["detail"]
+
+
+def test_indicator_test_needs_a_real_channel(cl):
+    assert cl.post("/api/indicators/test", json={"channel": "left_blue"}).status_code == 400
+
+
+def test_enabling_the_outputs_still_needs_a_pico_that_reads_commands(cl):
+    cl.patch("/api/config", json={"ind_outputs_enabled": True})
+    try:
+        r = cl.post("/api/indicators/test", json={"channel": "left_red", "on": True})
+        # no Pico is connected in a test run, and old firmware does not read commands: 409, never a pretend OK
+        assert r.status_code == 409
+        assert "firmware" in r.json()["detail"] or "not connected" in r.json()["detail"]
+    finally:
+        cl.patch("/api/config", json={"ind_outputs_enabled": False})
+
+
+def test_only_a_recorded_observation_marks_a_channel_tested(cl):
+    try:
+        r = cl.post("/api/indicators/result", json={"channel": "left_red", "status": "TESTED"}).json()
+        assert r["outputs"]["left_red"]["status"] == "TESTED" and r["tested_channels"] == ["left_red"]
+        assert r["verified"] is False, "one tested channel is not a verified indicator"
+        assert cl.post("/api/indicators/result", json={"channel": "left_red", "status": "WORKS"}).status_code == 400
+        assert cl.post("/api/indicators/result", json={"channel": "nope", "status": "TESTED"}).status_code == 400
+    finally:
+        cl.post("/api/indicators/result", json={"channel": "left_red", "status": "TEST_PENDING"})
+
+
+def test_status_carries_the_indicator_block(cl):
+    s = cl.get("/api/status").json()["indicators"]
+    assert s["verified"] is False and "note" in s
+
+
+# ----------------------------------------------------------------------------- field observations
+def test_an_observation_keeps_measurement_human_and_model_in_separate_columns(cl):
+    r = cl.post("/api/observations", json={"side": "left", "actual_target": "parked car",
+                                           "actual_motion": "STATIONARY", "actual_distance_m": 1.05,
+                                           "environment": "roadside", "lighting": "daylight",
+                                           "quality": "good", "notes": "tape measured"})
+    assert r.status_code == 200
+    o = r.json()
+    assert o["side"] == "left" and o["sensor"] == "L"
+    assert o["actual_target"] == "parked car" and o["actual_distance_m"] == 1.05
+    assert "measured_m" in o and "derived_closing_mps" in o and "model_category" in o
+    rows = cl.get("/api/observations").json()
+    assert rows["observations"][0]["id"] == o["id"]
+    assert "not ground truth" in rows["note"]
+
+
+def test_an_observation_rejects_an_invented_motion_state_or_quality(cl):
+    assert cl.post("/api/observations", json={"side": "left", "actual_motion": "ZOOMING"}).status_code == 400
+    assert cl.post("/api/observations", json={"side": "left", "quality": "perfect"}).status_code == 400
+    assert cl.post("/api/observations", json={"side": "sideways"}).status_code == 400
+
+
+def test_a_recorded_measurement_cannot_be_edited_to_a_preferred_value(cl):
+    oid = cl.post("/api/observations", json={"side": "rear"}).json()["id"]
+    r = cl.patch(f"/api/observations/{oid}", json={"actual_target": "wall", "quality": "poor"})
+    assert r.status_code == 200 and set(r.json()["updated"]) == {"actual_target", "quality"}
+    before = next(o for o in cl.get("/api/observations").json()["observations"] if o["id"] == oid)
+    # measured_m is not in the editable set at all: the request is refused, not silently ignored
+    bad = cl.patch(f"/api/observations/{oid}", json={"measured_m": 0.01})
+    assert bad.status_code == 400 and "cannot be edited" in bad.json()["detail"]
+    after = next(o for o in cl.get("/api/observations").json()["observations"] if o["id"] == oid)
+    assert after["measured_m"] == before["measured_m"]
+    assert after["actual_target"] == "wall"
+    assert cl.get("/api/observations.csv").status_code == 200
+    assert cl.delete(f"/api/observations/{oid}").json()["deleted"] == oid
+
+
+# ----------------------------------------------------------------------------- movement model
+def test_the_movement_model_reports_its_own_status_honestly(cl):
+    m = cl.get("/api/motion-model").json()
+    assert m["enabled"] is False
+    assert m["status"] in ("NOT_TRAINED", "UNAVAILABLE", "EXPERIMENTAL", "INCOMPATIBLE")
+    assert m["validated"] is False
+    assert "never changes a measured distance" in m["used_for"]
+
+
+def test_the_movement_model_training_request_is_validated(cl):
+    assert cl.post("/api/motion-model/train", json={"objects_per_class": 1}).status_code == 400
+    assert cl.post("/api/motion-model/train", json={"height_m": 9.0}).status_code == 400
+    assert cl.post("/api/motion-model/train", json={"epochs": 9999}).status_code == 400
+
+
+def test_the_benchmark_reports_measured_times_not_claims(cl):
+    b = cl.get("/api/benchmark?cycles=20").json()
+    assert b["cycles"] == 20
+    for k in ("monitor_ms", "closing_speed_ms", "alert_cycle_ms", "indicator_plan_ms"):
+        assert isinstance(b["measured"][k], float) and b["measured"][k] >= 0
+    assert b["measured"]["motion_model_ms"] is None or b["measured"]["motion_model_ms"] > 0
+    assert "Measured on this machine" in b["note"]

@@ -33,9 +33,14 @@ def frame(cm, amp, temp=0):
 # ----------------------------------------------------------------------------- firmware logic
 def test_firmware_sensor_map_matches_reported_wiring():
     fw = firmware()
-    assert fw.SENSORS == ((1, "TF-Luna Left", "L", "UART0", "GP17"),
-                          (2, "TF-Luna Right", "R", "UART1", "GP9"),
+    # Sides corrected on 2026-11-28 by the researcher's cover test: UART0/GP17 is the RIGHT sensor,
+    # UART1/GP9 the LEFT one. The firmware table and backend/rangefinders.py must agree, or parse_line
+    # rejects every reading as an id/position mismatch.
+    assert fw.SENSORS == ((1, "TF-Luna Right", "R", "UART0", "GP17"),
+                          (2, "TF-Luna Left", "L", "UART1", "GP9"),
                           (3, "TF-Luna Rear", "B", "I2C0", "GP4/GP5"))
+    from backend.rangefinders import SENSORS as APP_SENSORS
+    assert {i: (n, p) for i, n, p, _if, _pins in fw.SENSORS} == APP_SENSORS
 
 
 def test_firmware_i2c_polled_path():
@@ -68,7 +73,7 @@ def test_firmware_parser_valid_weak_stale_and_corrupt():
 
 def test_firmware_lines_are_accepted_by_the_app():
     fw = firmware()
-    for body in ("TFL,7,1234,1,L,234,800,OK", "TFL,7,1234,3,B,-1,-1,STALE", "DIAG,7,1234,2,10,1,99"):
+    for body in ("TFL,7,1234,1,R,234,800,OK", "TFL,7,1234,3,B,-1,-1,STALE", "DIAG,7,1234,2,10,1,99"):
         msg = parse_line(fw.line(body))
         assert msg is not None, body
     assert checksum_ok(fw.boot_line()) and parse_line(fw.boot_line())["fw"] == fw.FW_VERSION
@@ -80,27 +85,27 @@ def test_firmware_lines_are_accepted_by_the_app():
 # ----------------------------------------------------------------------------- app-side protocol
 def test_app_rejects_bad_packets():
     fw = firmware()
-    good = fw.line("TFL,1,100,2,R,150,500,OK")
+    good = fw.line("TFL,1,100,2,L,150,500,OK")
     assert parse_line(good)["dist_m"] == 1.5
     assert parse_line(good[:-1] + ("0" if good[-1] != "0" else "1")) is None      # checksum
-    assert parse_line(fw.line("TFL,1,100,1,R,150,500,OK")) is None                 # id 1 is LEFT, not R
-    assert parse_line(fw.line("TFL,1,100,2,R,150,500,MAYBE")) is None             # unknown status
-    assert parse_line(fw.line("TFL,1,100,2,R,150")) is None                       # truncated
-    assert parse_line("$TFL,1,100,2,R,150,500,OK") is None                        # no checksum at all
-    assert parse_line(fw.line("TFL,1,100,2,R,150,500,WEAK"))["dist_m"] is None    # WEAK never gives a distance
+    assert parse_line(fw.line("TFL,1,100,1,L,150,500,OK")) is None                 # id 1 is RIGHT, not L
+    assert parse_line(fw.line("TFL,1,100,2,L,150,500,MAYBE")) is None             # unknown status
+    assert parse_line(fw.line("TFL,1,100,2,L,150")) is None                       # truncated
+    assert parse_line("$TFL,1,100,2,L,150,500,OK") is None                        # no checksum at all
+    assert parse_line(fw.line("TFL,1,100,2,L,150,500,WEAK"))["dist_m"] is None    # WEAK never gives a distance
 
 
 def test_link_state_freshness_and_missing_sensors():
     fw = firmware()
     link = RangefinderLink(lambda: CFG)
     t = 1000.0
-    assert link.handle_line(fw.line("TFL,1,100,1,L,120,900,OK"), t)
+    assert link.handle_line(fw.line("TFL,1,100,1,R,120,900,OK"), t)
     assert not link.handle_line("garbage", t) and link.status.lines_bad == 1
     v = {s["pos"]: s for s in link.views(t + 0.1)}
-    assert v["L"]["m"] == 1.2 and v["L"]["status"] == "OK" and v["L"]["fresh"]
-    assert v["R"]["status"] == "OFFLINE" and v["R"]["m"] is None                 # missing sensor: no crash, no value
+    assert v["R"]["m"] == 1.2 and v["R"]["status"] == "OK" and v["R"]["fresh"]    # id 1 (UART0) is the RIGHT sensor
+    assert v["L"]["status"] == "OFFLINE" and v["L"]["m"] is None                 # missing sensor: no crash, no value
     assert v["B"]["status"] == "OFFLINE"
-    stale = {s["pos"]: s for s in link.views(t + STALE_S + 0.1)}["L"]
+    stale = {s["pos"]: s for s in link.views(t + STALE_S + 0.1)}["R"]
     assert stale["m"] is None and stale["status"] == "STALE"                     # old distance never shown as live
 
 
@@ -112,11 +117,11 @@ def test_link_over_loopback_serial_with_reconnect():
     try:
         wait = lambda cond, s=5: next((True for _ in range(int(s / 0.05)) if cond() or time.sleep(0.05)), False)
         assert wait(lambda: link._ser is not None)
-        for body in ("BOOT,2.0,1:L:UART0:GP17|2:R:PIO0:GP9|3:B:UART1:GP4/GP5",
-                     "TFL,1,100,1,L,80,700,OK", "TFL,1,100,2,R,300,700,OK", "TFL,1,100,3,B,-1,-1,NODATA"):
+        for body in ("BOOT,2.0,1:R:UART0:GP17|2:L:PIO0:GP9|3:B:UART1:GP4/GP5",
+                     "TFL,1,100,1,R,80,700,OK", "TFL,1,100,2,L,300,700,OK", "TFL,1,100,3,B,-1,-1,NODATA"):
             link._ser.write((fw.line(body) + "\n").encode())
         link._ser.write(b"$TFL,corrupted*00\n")
-        assert wait(lambda: {s["pos"]: s["m"] for s in link.views()} == {"L": 0.8, "R": 3.0, "B": None})
+        assert wait(lambda: {s["pos"]: s["m"] for s in link.views()} == {"L": 3.0, "R": 0.8, "B": None})
         assert link.status.firmware == "2.0" and link.status.lines_bad >= 1 and link.status.connects == 1
         link._ser.close()                                                       # simulate an unplug
         assert wait(lambda: link.status.connects == 2), "link did not reconnect by itself"
