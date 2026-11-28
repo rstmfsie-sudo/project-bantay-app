@@ -35,14 +35,19 @@ Only then report the change as done.
   the user's cover test (covering the right sensor dropped GP17; covering the left dropped GP9) - the code had
   them the other way round until then. `firmware SENSORS` and `backend/rangefinders.py SENSORS` must stay
   equal; a test asserts it, and `parse_line` rejects readings whose id and side disagree.
-  Firmware v2.2 (uploaded version is still v2 until the user re-uploads) adds the indicator lamps and is the
-  first version that reads USB input, for `$TEST,<channel>,<0|1>` only. The original program is in
+  Firmware v2.2 adds the indicator lamps and is the first version that reads USB input, for
+  `$TEST,<channel>,<0|1>` only. **The Pico still ran v2.1 as of 2026-11-28**, and v2.1 sends the OLD side
+  labels, so the 1.2 app rejects its left and right readings as an id/position mismatch and only the rear
+  sensor works. Uploading `firmware/pico_rangefinders/main.py` again fixes that; check `rangefinders.firmware`
+  reads 2.2. The original program is in
   firmware/pico_backup/. Do not change the wiring.
 - Two **22 mm metal indicator lamps** (3-6 V) are soldered: left RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin
-  3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **No lamp has been lit and the current has never
-  been measured.** Outputs are disabled in the app (`ind_outputs_enabled`) and the firmware
-  (`OUTPUTS_ENABLED`), and every channel is TEST_PENDING. Never report a lamp as working, and never enable an
-  output in code: the RP2040 recommends about 12 mA per pin and the lamp current is unknown.
+  3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **All six channels were lit on 2026-11-28** by
+  the user driving the pins directly from Thonny, individually and both lamps together, so all six are
+  recorded TESTED and the outputs are enabled in the app (`ind_outputs_enabled`) and firmware v2.2
+  (`OUTPUTS_ENABLED = True`). **The lamp current was never measured**, so `ind_electrical_verified` stays
+  False and the app still reports the electrical check as PENDING. Do not claim the pins are within the
+  RP2040's ~12 mA recommendation; that is unknown.
 - Vehicle frame: x forward, y left, origin at the vehicle centre. Mounting values are configurable and
   UNCALIBRATED until measured.
 

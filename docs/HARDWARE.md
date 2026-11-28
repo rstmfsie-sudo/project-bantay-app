@@ -125,26 +125,33 @@ The app shows them as three sensors on one shared link, with each sensor's own f
 ## Two 22 mm metal indicator lamps — SOLDERED / TEST PENDING
 
 Two three-colour 22 mm metal indicator lamps, rated 3–6 V, soldered to the Pico on 2026-11-28 by the
-researcher. **No lamp has been lit from the Pico and no electrical measurement has been taken**, so every
-channel is recorded as TEST_PENDING and both the app (`ind_outputs_enabled`, default off) and the firmware
-(`OUTPUTS_ENABLED = False`) keep the outputs disabled. While disabled the firmware leaves those pins as
-high-impedance inputs, so nothing is driven even for an instant at boot.
+researcher.
+
+**PHYSICAL TEST, 2026-11-28: all six channels lit.** The researcher drove each pin directly from Thonny
+(`Pin(0|1|2|3|6|7, Pin.OUT).value(1)`), one colour at a time and then both lamps together, and every channel
+lit. All six are therefore recorded as TESTED and the outputs are enabled in the app and in firmware v2.2.
+
+**The lamp current was NOT measured.** "It lit" and "the pin is inside its rated load" are different facts and
+only the first is known. The app keeps reporting the electrical check as PENDING for that reason. The RP2040
+datasheet recommends at most about 12 mA per GPIO pin; a 22 mm lamp whose internal resistor is sized for 5–6 V
+draws less than its rating at 3.3 V, but how much less is unknown here. Measuring it is still worth doing: a
+pin driven above its recommendation can work for a while and then degrade.
 
 | Lamp | Colour | GPIO | Physical pin | Status |
 |---|---|---|---|---|
-| Left | RED | GP0 | 1 | SOLDERED / TEST PENDING |
-| Left | YELLOW | GP1 | 2 | SOLDERED / TEST PENDING |
-| Left | GREEN | GP2 | 4 | SOLDERED / TEST PENDING |
+| Left | RED | GP0 | 1 | TESTED (lit 2026-11-28, current not measured) |
+| Left | YELLOW | GP1 | 2 | TESTED (lit 2026-11-28, current not measured) |
+| Left | GREEN | GP2 | 4 | TESTED (lit 2026-11-28, current not measured) |
 | Left | GROUND | GND | 3 | SOLDERED |
-| Right | RED | GP3 | 5 | TEST PENDING |
-| Right | YELLOW | GP6 | 9 | TEST PENDING |
-| Right | GREEN | GP7 | 10 | TEST PENDING |
-| Right | GROUND | GND | 8 | CONNECTED / VERIFY |
+| Right | RED | GP3 | 5 | TESTED (lit 2026-11-28, current not measured) |
+| Right | YELLOW | GP6 | 9 | TESTED (lit 2026-11-28, current not measured) |
+| Right | GREEN | GP7 | 10 | TESTED (lit 2026-11-28, current not measured) |
+| Right | GROUND | GND | 8 | CONNECTED (a lamp lit through it, so the return path works) |
 
 None of these pins collides with a sensor interface (UART0 GP16/17, UART1 GP8/9, I2C0 GP4/5), with the
 existing LEDs and buzzer (GP18–GP20, GP15) or with the provisional TFT map (GP10–GP15).
 
-### Before enabling an output: measure the current
+### Still worth measuring: the current
 The RP2040 datasheet recommends **no more than about 12 mA per GPIO pin**. A 22 mm indicator rated 3–6 V has
 its own internal resistor sized for roughly 5 V, so at the Pico's 3.3 V it draws less than its rating and
 glows dimmer — possibly under 12 mA, possibly not. **This has not been measured.** Put a multimeter in series
@@ -154,7 +161,8 @@ with one lamp across 3.3 V and read the current:
 - above about 12 mA: drive it through a small NPN transistor or a logic-level MOSFET instead;
 - no internal resistor at all: never connect it directly — that destroys the lamp and possibly the pin.
 
-Then tick both boxes in Hardware → *22 mm indicator lamps* and set `OUTPUTS_ENABLED = True` in the firmware.
+`ind_outputs_enabled` and `OUTPUTS_ENABLED` are now both True, so this is a check on work already done
+rather than a gate before it. Tick *I measured the lamp current* in Hardware once you have the number.
 
 ### What the lamps show
 | Lamp state | Meaning |
@@ -182,6 +190,12 @@ app and the firmware agree on every combination of levels. The firmware publishe
 while the outputs are disabled, it expires after 5 s so a lamp is never left on, and it never touches a
 sensor. This is the only thing the app ever writes to the Pico, and firmware 2.2 drains its USB input every
 cycle for it — earlier firmware never read input, so the app refuses to write to anything below 2.2.
+
+### Where lamp changes are logged
+Lamp state is a pure function of the per-side alert levels, and every change of the overall level is already
+written to the `alerts` table with each side's own level in its `sides` column (Hardware -> Alert history,
+with CSV export). So the lamp state at any logged moment can be reconstructed exactly, and no separate lamp
+log is kept: a second copy of the same facts could disagree with the first.
 
 Recording a result is a separate, manual step: Hardware → *It lit* / *Fault* per channel. **Nothing else can
 set a channel to TESTED**, and the app reports the indicators as verified only when all six have been.

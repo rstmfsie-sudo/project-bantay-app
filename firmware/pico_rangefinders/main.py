@@ -70,8 +70,11 @@ SENSORS = (
 )
 POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"R": 1, "L": 2, "B": 3}
 
-# ---- 22 mm indicator lamps. OUTPUTS_ENABLED stays False until the lamp current has been MEASURED ----
-OUTPUTS_ENABLED = False
+# ---- 22 mm indicator lamps ----
+# Enabled on 2026-11-28: the researcher drove all six channels directly from these GPIO pins in Thonny and
+# every one lit, individually and both lamps together. The lamp CURRENT was still not measured, so the
+# 12 mA-per-pin recommendation in the RP2040 datasheet remains unchecked; see docs/HARDWARE.md.
+OUTPUTS_ENABLED = True
 LAMP_PINS = (("left_red", 0), ("left_yellow", 1), ("left_green", 2),
              ("right_red", 3), ("right_yellow", 6), ("right_green", 7))
 IND_BLINK_MS = {1: 500, 2: 0, 3: 100}       # yellow blinks, red steady, critical red rapid (0 = steady)

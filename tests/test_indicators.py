@@ -153,7 +153,12 @@ def _firmware():
 def test_firmware_pin_map_matches_the_app():
     fw = _firmware()
     assert {n: p for n, p in fw.LAMP_PINS} == {c: int(ind.PINS[c][0][2:]) for c in ind.CHANNELS}
-    assert fw.OUTPUTS_ENABLED is False, "firmware must ship with the unverified lamp outputs disabled"
+    # OUTPUTS_ENABLED became True on 2026-11-28, after the researcher lit all six channels from Thonny.
+    # What must hold whatever that flag says is that a disabled firmware drives nothing at all.
+    plan = fw.lamp_plan(3, 3, 3, True, True, True, 0)
+    assert not any(fw.lamp_channels(plan, enabled=False).values()), \
+        "a disabled firmware must hold every lamp channel low"
+    assert any(fw.lamp_channels(plan, enabled=True).values())
 
 
 def test_firmware_and_app_agree_on_every_level_combination():

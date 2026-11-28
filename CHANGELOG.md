@@ -25,10 +25,13 @@ and tells the rider which side through two physical lamps.
   A rear warning shows on both lamps in a configurable pattern, and a rear CRITICAL always does. At most one
   colour per lamp is ever driven, blinking is a pure function of the clock, and startup and shutdown leave
   every channel low.
-- **The lamps have never been lit.** The lamp current has not been measured, so the outputs are disabled in
-  both the app and the firmware, every channel reads TEST_PENDING, and the app refuses to drive one. The
-  RP2040 datasheet recommends about 12 mA per GPIO pin; measure the lamp current at 3.3 V before enabling an
-  output and use a transistor or MOSFET above that.
+- **All six lamp channels were lit on 2026-11-28** by the researcher driving each pin directly from Thonny,
+  individually and both lamps together. They are recorded as TESTED and the outputs are enabled in the app and
+  in firmware v2.2. The lamp **current was not measured**, so the app still reports the electrical check as
+  PENDING: the RP2040 datasheet recommends about 12 mA per GPIO pin, and lighting a lamp does not prove the
+  pin is inside that.
+- **Firmware v2.2 must be uploaded.** v2.1 and earlier send the old side labels, which this release rejects as
+  an id/position mismatch, so the left and right sensors go dead while the rear keeps working.
 - **Firmware v2.2**: indicator outputs (disabled by default, pins left as inputs while disabled), lamp intent
   published as `$IND,...`, a safe shutdown state, and the first command the app may send —
   `$TEST,<channel>,<0|1>` to light one output for its physical test, expiring after five seconds. Firmware
@@ -99,9 +102,9 @@ scenario tests and 21 movement-model tests. Every test that uses simulated or in
 
 ### Still not done
 
+- The indicator lamps light, but their current has never been measured.
 - The TFT SPI display remains PLANNED / NOT FUNCTIONAL: no driver, no identified controller, nothing in the
   app depends on it, and its provisional GP15 backlight pin still collides with the buzzer.
-- The indicator lamps are untested hardware.
 - No real labelled objects and no real movement labels exist, so no real-world accuracy is known for any model.
 - Mounting geometry stays uncalibrated until measured on the vehicle.
 

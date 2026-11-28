@@ -77,10 +77,13 @@ Left lamp RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin 3); right lamp RED GP3 / 
 rapid red a CRITICAL; a side with no valid data is OFF, never GREEN. A rear warning appears on both lamps,
 and a rear CRITICAL always does.
 
-**No lamp has been lit and no current has been measured**, so every channel reads TEST_PENDING and the outputs
-are disabled in both the app and the firmware. The RP2040 datasheet recommends at most about 12 mA per GPIO
-pin: measure the lamp current at 3.3 V with a multimeter in series before enabling an output, and use a
-transistor or MOSFET above that. See `docs/HARDWARE.md`.
+**All six channels were lit on 2026-11-28** (each pin driven directly from Thonny, individually and both
+lamps together), so they are recorded as TESTED and the outputs are enabled. The lamp **current has not been
+measured**: the RP2040 datasheet recommends at most about 12 mA per GPIO pin, so put a multimeter in series
+across 3.3 V and check, and add a small transistor or MOSFET per channel above that. See `docs/HARDWARE.md`.
+
+Firmware **v2.2 or later is required**: earlier versions send the old side labels, which this version rejects
+as an id/position mismatch, leaving the left and right sensors dead.
 
 All three sensors reach the app over the Pico's **single** USB serial link; they have no USB connections of
 their own. The app finds the Pico by USB VID, shows each sensor's own status and freshness, and draws the three
@@ -157,8 +160,8 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 - **The movement model is trained on simulated data only.** The database holds no real movement labels, so its
   accuracy is accuracy on digital-twin objects. On that data the non-ML baseline scores as well or better, so
   the model is off by default and the deterministic path keeps control of every warning.
-- **The indicator lamps have never been lit.** Electrically unverified, outputs disabled, every channel
-  TEST_PENDING.
+- **The indicator lamps light, but their current has never been measured** against the RP2040's ~12 mA
+  per-pin recommendation.
 
 ## Alerts, modes and calibration
 
