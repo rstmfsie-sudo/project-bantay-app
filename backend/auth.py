@@ -14,9 +14,14 @@ PASSWORDS
     if the parameters change later. A password is never written to the database in clear, never logged, never
     put in a URL, and never returned by an endpoint.
 
-    The first password comes from BANTAY_INITIAL_ADMIN_PASSWORD, falling back to the brief's bootstrap value.
-    It is a BOOTSTRAP: `must_change` is set on that account and every route except the password change and
-    logout refuses to serve until it has been changed.
+    The first password comes from BANTAY_INITIAL_ADMIN_PASSWORD. If that is not set, one is GENERATED and
+    written to `first-password.txt` in the data directory, which is outside the repository and is never
+    committed; the log records the path, never the value. There is deliberately NO default password in this
+    source file: a credential hardcoded into shipped code is exactly what a known-default attack needs, and
+    the brief forbids putting one in a public source file.
+
+    Either way it is a BOOTSTRAP: `must_change` is set on that account and every route except the password
+    change and logout refuses to serve until it has been replaced.
 
 SESSIONS
     A session is a random 256-bit token kept server-side; the cookie carries nothing but the token, so a
@@ -44,10 +49,11 @@ ROLES = (ADMIN, MONITOR)
 # watch, and nothing else: the brief's rule that an unauthorised user cannot change critical settings.
 WRITE_ROLES = (ADMIN,)
 
-# The brief's bootstrap password. It is a DEFAULT TO BE CHANGED, not a secret: it is in the public brief, in
-# .env.example and here, and the app forces it to be replaced at first login.
-BOOTSTRAP_PASSWORD = "RSTMF123"
 ENV_INITIAL = "BANTAY_INITIAL_ADMIN_PASSWORD"
+# Where a generated first password is left for the researcher to read. In the data directory, so it is
+# outside the repository and cannot be committed.
+FIRST_PASSWORD_FILE = "first-password.txt"
+GENERATED_BYTES = 12            # secrets.token_urlsafe(12) is 16 characters of base64url
 
 MIN_PASSWORD_LEN = 8
 TOKEN_BYTES = 32
@@ -105,13 +111,20 @@ def verify_password(stored: str, password: str) -> bool:
         return False
 
 
-def password_problem(password: str) -> str | None:
-    """Why a new password is unacceptable, or None. Deliberately mild: a length floor and no reuse of the
-    bootstrap value. A research prototype does not need a composition policy nobody can remember."""
+def password_problem(password: str, current_hash: str | None = None) -> str | None:
+    """Why a new password is unacceptable, or None.
+
+    Deliberately mild - a length floor, no reuse of the starting password, and no reuse of the current one.
+    A research prototype does not need a composition policy nobody can remember, and an unmemorable rule
+    pushes people towards writing the password down.
+    """
     if not password or len(password) < MIN_PASSWORD_LEN:
         return f"The password must be at least {MIN_PASSWORD_LEN} characters"
-    if password == BOOTSTRAP_PASSWORD or password == os.environ.get(ENV_INITIAL):
-        return "That is the bootstrap password. Choose a different one."
+    env = os.environ.get(ENV_INITIAL)
+    if env and password == env:
+        return "That is the starting password. Choose a different one."
+    if current_hash and verify_password(current_hash, password):
+        return "That is already your password. Choose a different one."
     return None
 
 
@@ -208,12 +221,65 @@ class Sessions:
         return len(self._by_token)
 
 
-def initial_password() -> tuple[str, str]:
-    """(password, where it came from) for the very first account."""
+def initial_password(data_dir=None) -> tuple[str, str]:
+    """(password, where it came from) for the very first account.
+
+    BANTAY_INITIAL_ADMIN_PASSWORD if it is set, otherwise a fresh random one written to
+    `first-password.txt` in `data_dir`. Nothing here returns a value baked into the source, so a shipped
+    build has no known default to guess.
+    """
     env = os.environ.get(ENV_INITIAL)
     if env:
         return env, ENV_INITIAL
-    return BOOTSTRAP_PASSWORD, "the brief's bootstrap default"
+    pw = secrets.token_urlsafe(GENERATED_BYTES)
+    where = "a generated password"
+    if data_dir is not None:
+        path = _write_first_password(data_dir, pw)
+        if path:
+            where = "a generated password, written to %s" % path
+    return pw, where
+
+
+def _write_first_password(data_dir, password: str) -> str | None:
+    """Leave a generated first password where the researcher can read it, and nowhere else.
+
+    An Electron app has no visible console, so printing it would lose it. The file lives in the data
+    directory - never the repository - says what it is for, and is deleted by the app as soon as the
+    password has been changed.
+    """
+    import pathlib
+    try:
+        path = pathlib.Path(data_dir) / FIRST_PASSWORD_FILE
+        path.write_text(
+            "PROJECT B.A.N.T.A.Y. - first sign-in\n"
+            "\n"
+            "username: admin\n"
+            "password: %s\n"
+            "\n"
+            "This password was generated because BANTAY_INITIAL_ADMIN_PASSWORD was not set. The app will\n"
+            "refuse every page except the password change until you have replaced it, and this file is\n"
+            "deleted as soon as you do. Delete it yourself if you set a password another way.\n" % password,
+            encoding="utf-8")
+        try:                                   # best effort: owner-only where the filesystem supports it
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        return str(path)
+    except OSError:
+        return None
+
+
+def clear_first_password(data_dir) -> bool:
+    """Remove the generated-password file once the password has been changed."""
+    import pathlib
+    try:
+        path = pathlib.Path(data_dir) / FIRST_PASSWORD_FILE
+        if path.exists():
+            path.unlink()
+            return True
+    except OSError:
+        pass
+    return False
 
 
 def summary(cfg: dict, users: int, sessions: int, must_change: bool) -> dict:
@@ -234,6 +300,8 @@ def summary(cfg: dict, users: int, sessions: int, must_change: bool) -> dict:
             "passwords stored only as an Argon2id hash" if ALGORITHM == "argon2id"
             else "passwords stored only as a stdlib scrypt hash (argon2-cffi not installed)",
             "the first password must be changed before anything else can be used",
+            "no password is hardcoded in the source: the first one is set by an environment variable or "
+            "generated and written to the data directory",
             "sessions are server-side; the cookie carries only an opaque token",
             "sessions expire, idle out, and are dropped on logout and on a password change",
             "login attempts are rate limited per account and per client address",

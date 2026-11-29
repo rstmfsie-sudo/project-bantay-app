@@ -45,7 +45,7 @@ def ensure_bootstrap_account() -> dict:
     """
     if engine.db.user_count():
         return {"created": False}
-    pw, source = auth.initial_password()
+    pw, source = auth.initial_password(DATA)
     engine.db.add_user("admin", auth.hash_password(pw), auth.ADMIN, must_change=True)
     log.warning("Created the 'admin' account from %s. It must be changed at first login.", source)
     return {"created": True, "username": "admin", "source": source}
@@ -187,10 +187,11 @@ def change_password(b: NewPassword, request: Request, response: Response):
         raise HTTPException(401, "Sign in again")
     if not auth.verify_password(user["hash"], b.current_password):
         raise HTTPException(401, "The current password is wrong")
-    problem = auth.password_problem(b.new_password)
+    problem = auth.password_problem(b.new_password, user["hash"])
     if problem:
         raise HTTPException(400, problem)
     engine.db.set_password(s["username"], auth.hash_password(b.new_password))
+    auth.clear_first_password(DATA)     # the generated-password file has served its purpose
     # Every session of this account goes, including this one: a password change must not leave an older
     # browser signed in.
     sessions.drop_user(s["username"])

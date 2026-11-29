@@ -75,10 +75,50 @@ def test_an_empty_password_is_never_accepted():
         auth.hash_password("")
 
 
-def test_a_short_password_and_the_bootstrap_password_are_both_refused():
+def test_a_short_password_is_refused_and_a_reasonable_one_is_not():
     assert auth.password_problem("short") is not None
-    assert auth.password_problem(auth.BOOTSTRAP_PASSWORD) is not None
     assert auth.password_problem("a-long-enough-one") is None
+
+
+def test_no_password_is_hardcoded_in_the_source():
+    """Phase 14: no credential in a public source file. A known default is what guessing attacks need."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    assert not hasattr(auth, "BOOTSTRAP_PASSWORD")
+    for f in sorted((root / "backend").glob("*.py")) + [root / ".env.example"]:
+        assert "RSTMF123" not in f.read_text(encoding="utf-8"), f.name
+
+
+def test_a_generated_first_password_is_written_outside_the_repository(tmp_path):
+    import os
+    os.environ.pop(auth.ENV_INITIAL, None)
+    pw, where = auth.initial_password(tmp_path)
+    assert len(pw) >= 12 and "generated" in where
+    note = (tmp_path / auth.FIRST_PASSWORD_FILE).read_text(encoding="utf-8")
+    assert pw in note and "admin" in note
+    assert auth.clear_first_password(tmp_path) is True
+    assert not (tmp_path / auth.FIRST_PASSWORD_FILE).exists()
+
+
+def test_two_generated_first_passwords_differ(tmp_path):
+    import os
+    os.environ.pop(auth.ENV_INITIAL, None)
+    a, _ = auth.initial_password(tmp_path)
+    b, _ = auth.initial_password(tmp_path)
+    assert a != b, "a generated password must not be predictable"
+
+
+def test_the_environment_variable_wins_when_it_is_set(tmp_path, monkeypatch):
+    monkeypatch.setenv(auth.ENV_INITIAL, "from-the-environment")
+    pw, where = auth.initial_password(tmp_path)
+    assert pw == "from-the-environment" and where == auth.ENV_INITIAL
+    assert not (tmp_path / auth.FIRST_PASSWORD_FILE).exists(), "nothing to write when it was supplied"
+
+
+def test_reusing_the_current_password_is_refused():
+    h = auth.hash_password("the-current-one")
+    assert auth.password_problem("the-current-one", h) is not None
+    assert auth.password_problem("a-different-one", h) is None
 
 
 # ----------------------------------------------------------------- the guard
@@ -140,12 +180,16 @@ def test_a_made_up_cookie_is_not_a_session(anon):
 
 
 # ----------------------------------------------------------------- the bootstrap password
-def test_the_bootstrap_account_must_change_its_password_before_anything_else(anon):
+def test_the_bootstrap_account_must_change_its_password_before_anything_else(anon, monkeypatch):
+    # Pinned through the environment variable so the test knows the password. Without it the app generates
+    # one and writes it to the data directory, which test_a_generated_first_password_... covers instead.
+    pw = "starting-password-for-this-test"
+    monkeypatch.setenv(auth.ENV_INITIAL, pw)
+    _clear_limits()
     engine.db.delete_user("admin")
     from backend.app import ensure_bootstrap_account
     created = ensure_bootstrap_account()
     assert created["created"] is True
-    pw, _src = auth.initial_password()
     anon.cookies.clear()
     r = anon.post("/api/auth/login", json={"username": "admin", "password": pw})
     assert r.status_code == 200 and r.json()["must_change_password"] is True
@@ -160,9 +204,9 @@ def test_the_bootstrap_account_must_change_its_password_before_anything_else(ano
     assert anon.get("/api/status").status_code == 200
 
 
-def test_the_new_password_may_not_be_the_bootstrap_one(admin):
+def test_the_new_password_may_not_be_the_one_already_in_use(admin):
     r = admin.post("/api/auth/password",
-                   json={"current_password": TEST_PASSWORD, "new_password": auth.BOOTSTRAP_PASSWORD})
+                   json={"current_password": TEST_PASSWORD, "new_password": TEST_PASSWORD})
     assert r.status_code == 400
 
 
@@ -348,7 +392,7 @@ def test_the_env_template_holds_no_real_secret():
     text = (root / ".env.example").read_text(encoding="utf-8")
     assert "BANTAY_INITIAL_ADMIN_PASSWORD" in text
     assert "PLACEHOLDER" in text.upper()
-    assert auth.BOOTSTRAP_PASSWORD not in text, "the template must not repeat even the bootstrap value"
+    assert "RSTMF123" not in text, "the template must not carry a real or default credential"
 
 
 def test_real_env_files_are_ignored_by_git():
