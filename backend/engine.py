@@ -536,6 +536,13 @@ class Engine:
             g = geom[pos]
             al = timing.align(scan_t, v["t_sensor"], cfg["fusion_max_dt_s"])
             corr = self.rf.corrections.get(pos) or {}
+            # What the LiDAR sees ALONG THIS SENSOR'S OWN BEAM, from this sensor's own origin, counting
+            # background points too. Without this a reader cannot tell three very different situations
+            # apart: the LiDAR genuinely sees nothing there, it sees something and the two disagree, or it
+            # sees it perfectly well but absorbed it into the background so the per-side value went blank.
+            beam_m, beam_pts = fusion.beam_range(
+                (frame or {}).get("points"), (g["x"], g["y"]), g["angle"],
+                cfg["cross_beam_halfwidth_deg"], cfg["range_max_m"])
             sensors.append({
                 **{k: v[k] for k in ("id", "name", "pos", "status", "freshness", "freshness_why", "m", "m_raw",
                                      "age_s", "pico_ms", "t_sensor", "t_rx", "latency_s", "seq", "seq_gaps",
@@ -547,9 +554,17 @@ class Engine:
                 "correction": {"mode": corr.get("mode", "none"), "points": corr.get("points"),
                                "updated": corr.get("updated"), "geom": corr.get("geom")},
                 "alignment": al,
+                # Measured along the same beam, so this is the number that is actually comparable with
+                # m / m_raw. The per-side figure in `disagreement` is the nearest FOREGROUND point in a
+                # 90 degree sector, which is a different question.
+                "lidar_beam_m": None if beam_m is None else round(beam_m, 3),
+                "lidar_beam_points": beam_pts,
+                "beam_delta_m": (None if (beam_m is None or v["m"] is None)
+                                 else round(v["m"] - beam_m, 3)),
             })
         # Per-side disagreement, straight out of the same monitor the alerting uses.
         mon = vehicle.monitor(cfg, self.fresh_points(frame, now), self.rf.readings(now))
+        beam_by_side = {vehicle.TFL_SIDE[s["pos"]]: s for s in sensors if s["pos"] in vehicle.TFL_SIDE}
         disagreement = {}
         for side, d in mon["sides"].items():
             a, b = d["tfl_m"], d["lidar_m"]
@@ -563,6 +578,30 @@ class Engine:
                         "only the LiDAR reported" if b is not None else
                         "neither sensor reported: this side is NOT a measured clear road"),
             }
+            # The three reasons a side can have a TF-Luna reading and no LiDAR one are completely
+            # different problems, and the per-side number alone cannot tell them apart.
+            bm = (beam_by_side.get(side) or {}).get("lidar_beam_m")
+            if a is not None and b is None:
+                if bm is not None:
+                    disagreement[side]["explain"] = (
+                        "The LiDAR DOES see something at %.2f m along this sensor's own beam, but it is not "
+                        "reported for this side. Almost always the background model: anything still for "
+                        "%.0f s is absorbed and stops counting as foreground, while a TF-Luna has no "
+                        "background model and keeps measuring it. Turn the background model off for a "
+                        "comparison, or move the target." % (bm, cfg["background_absorb_s"]))
+                else:
+                    disagreement[side]["explain"] = (
+                        "The LiDAR sees nothing along this sensor's beam at all. Either the target does not "
+                        "cross the LiDAR's single scan plane at %.2f m, or the sensor's mounting values are "
+                        "wrong so the beam is being cast in the wrong direction." % cfg["mount_height_m"])
+            elif a is not None and b is not None and abs(a - b) > cfg["fusion_tol_m"]:
+                disagreement[side]["explain"] = (
+                    "Both report but they differ by %.2f m. Compare `lidar_beam_m` instead: the per-side "
+                    "LiDAR figure is the nearest FOREGROUND point in a 90 degree sector, which can be a "
+                    "different object entirely. If the beam figures agree and these do not, that is what "
+                    "happened. If the beam figures also differ, the mounting geometry is the next suspect - "
+                    "it is %s." % (abs(a - b),
+                                   "MEASURED" if cfg.get("geometry_calibrated") else "still UNCALIBRATED"))
         return {
             "t": now,
             "clock": self.rf.clock.view(),
@@ -571,6 +610,13 @@ class Engine:
                 "plot": "the LiDAR at the origin; the vehicle's forward axis points along angle_offset_deg",
                 "angle_offset_deg": cfg["angle_offset_deg"],
                 "geometry_calibrated": cfg.get("geometry_calibrated", False),
+                "geometry_note": (
+                    "Measured on the vehicle." if cfg.get("geometry_calibrated") else
+                    "UNCALIBRATED: the sensor positions, yaws and the vehicle size are defaults, not "
+                    "measurements. Both sensors are converted to a clearance from the vehicle body using "
+                    "these numbers, so any error in them appears as a disagreement between the sensors. "
+                    "Measure them and tick 'I measured these on the real vehicle' before trusting a "
+                    "comparison."),
                 "bearings": {"forward": 0, "left": 90, "right": -90, "rear": 180},
             },
             "lidar": {

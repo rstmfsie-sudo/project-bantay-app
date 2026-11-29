@@ -352,3 +352,78 @@ def test_a_corrupt_line_is_not_blamed_on_the_firmware_version():
 # The verdict is cleared when the serial thread reopens the port, so a re-upload is believed. That lives in
 # the thread's connect block and is exercised by test_link_over_loopback_serial_with_reconnect; a unit test
 # that set and then read back the same dict would assert nothing, so there is none here.
+
+
+# ----------------------------------------------------------------- the rear mismatch the researcher hit
+def _rear_scene(engine, cfg, dist_m, kind):
+    """A target `dist_m` along the REAR sensor's own beam, marked foreground (1) or background (0)."""
+    import math
+    import time
+    from backend.vehicle import sensor_geometry
+    g = sensor_geometry(cfg)["B"]
+    a = math.radians(g["angle"])
+    now = time.time()
+    engine.frame = {"t": now, "t_wall": now,
+                    "points": [[g["x"] + dist_m * math.cos(a), g["y"] + dist_m * math.sin(a), kind]]}
+    engine.rf.inject_simulated({"B": dist_m}, now)
+    engine.rf.status.state = "simulation"
+    return now
+
+
+def test_a_background_absorbed_target_is_explained_not_left_as_a_mystery():
+    """The researcher's own test: a rear target the TF-Luna reads and the LiDAR side does not report.
+
+    The LiDAR per-side figure uses FOREGROUND points only, and anything still for background_absorb_s is
+    absorbed. The TF-Luna has no background model, so it keeps measuring. Without an explanation that looks
+    like a sensor fault or a calibration error, and it is neither.
+    """
+    from backend.engine import Engine
+    e = Engine()
+    cfg = dict(e.cfg.get())
+    _rear_scene(e, cfg, 2.0, kind=0)                 # kind 0 = absorbed into the background
+    d = e.diagnostics()
+    rear = d["disagreement"]["rear"]
+    beam = [s for s in d["sensors"] if s["pos"] == "B"][0]
+
+    assert rear["tfl_m"] == pytest.approx(2.0)
+    assert rear["lidar_m"] is None, "the side figure is foreground-only, so it reports nothing"
+    assert beam["lidar_beam_m"] == pytest.approx(2.0), \
+        "but along the sensor's own beam, background included, the LiDAR does see it"
+    assert "background model" in rear["explain"]
+    assert "no background model" in rear["explain"]
+
+
+def test_a_target_the_lidar_cannot_see_at_all_is_explained_differently():
+    """No point along the beam is a different problem: the scan plane, or the mounting values."""
+    from backend.engine import Engine
+    e = Engine()
+    cfg = dict(e.cfg.get())
+    import time
+    now = time.time()
+    e.frame = {"t": now, "t_wall": now, "points": []}
+    e.rf.inject_simulated({"B": 2.0}, now)
+    e.rf.status.state = "simulation"
+    rear = e.diagnostics()["disagreement"]["rear"]
+    assert rear["tfl_m"] == pytest.approx(2.0) and rear["lidar_m"] is None
+    assert "scan plane" in rear["explain"]
+    assert "mounting values" in rear["explain"]
+
+
+def test_the_beam_figure_is_the_one_comparable_with_the_tf_luna():
+    from backend.engine import Engine
+    e = Engine()
+    cfg = dict(e.cfg.get())
+    _rear_scene(e, cfg, 2.0, kind=1)                 # foreground, so both should report
+    beam = [s for s in e.diagnostics()["sensors"] if s["pos"] == "B"][0]
+    assert beam["beam_delta_m"] == pytest.approx(0.0, abs=0.01), \
+        "measured along the same beam from the same origin, the two must agree"
+
+
+def test_the_diagnostics_page_says_the_geometry_is_uncalibrated():
+    """Both sensors are converted to a clearance using these numbers, so an error in them LOOKS like
+    a sensor disagreement. The page has to say so."""
+    from backend.engine import Engine
+    e = Engine()
+    note = e.diagnostics()["frames"]["geometry_note"]
+    assert "UNCALIBRATED" in note
+    assert "appears as a disagreement between the sensors" in note

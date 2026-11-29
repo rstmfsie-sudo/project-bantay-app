@@ -10,8 +10,12 @@ const SERVER = app.isPackaged
   : path.join(__dirname, "..", "app", "bantay-server", "bantay-server.exe");
 let win, server;
 
+// The health check MUST use an endpoint that answers without a session. /api/status is behind the login
+// from 1.3.0 and returns 401, which made this return false forever: the shell then tried to start a second
+// server on a taken port and never created the window. /api/auth/state is in the backend's PUBLIC list for
+// exactly this kind of use; tests/test_desktop_shell.py asserts the two stay in step.
 const up = () => new Promise((done) => {
-  const req = http.get(URL + "/api/status", (res) => { res.resume(); done(res.statusCode === 200); });
+  const req = http.get(URL + "/api/auth/state", (res) => { res.resume(); done(res.statusCode === 200); });
   req.on("error", () => done(false));
   req.setTimeout(1500, () => { req.destroy(); done(false); });
 });
