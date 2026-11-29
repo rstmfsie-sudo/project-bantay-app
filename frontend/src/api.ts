@@ -170,6 +170,18 @@ export type IdentifyJob = {
   sensors: Record<string, { sensor: string; label: string; n: number; valid: number;
     baseline_m: number | null; min_m: number | null; drop_m: number | null; lost_signal: boolean }>;
 };
+/** The ILI9341 panel on the Pico. GET /api/display */
+export type DisplayState = {
+  implemented: boolean; controller: string; size: string; bus: string;
+  pins: Record<string, string>; touch: string;
+  pages: string[]; page_setting: number; enabled: boolean;
+  radar_hz: number; radar_sectors: number; radar_resolution_deg: number;
+  firmware_required: string; firmware_reported: string | null; firmware_ok: boolean;
+  /** What the FIRMWARE says about its own panel. Not proof that anything is visible on it. */
+  reported: { page: string; ok: boolean; frames: number; errors: number; error: string; t: number } | null;
+  sent: Record<string, { lines: number; last_t: number | null }>;
+  bench_verified: string; verified: boolean; verification: string; note: string; buzzer: string;
+};
 export type Freshness = "CURRENT" | "DELAYED" | "STALE" | "INVALID" | "DISCONNECTED";
 export const FRESHNESS_TONE: Record<Freshness, "ok" | "warn" | "bad" | ""> = {
   CURRENT: "ok", DELAYED: "warn", STALE: "bad", INVALID: "bad", DISCONNECTED: "",

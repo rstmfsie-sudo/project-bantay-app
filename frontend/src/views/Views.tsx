@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, Diagnostics, fmt, FRESHNESS_LABEL, FRESHNESS_TONE, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
+import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, Diagnostics, DisplayState, fmt, FRESHNESS_LABEL, FRESHNESS_TONE, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
 import type { ViewProps } from "../App";
 import Iso3D, { Beam, Prim, roundedRect } from "../Iso3D";
 import { tfLuna } from "../sensors3d";
@@ -1028,6 +1028,58 @@ export function DiagnosticsCard() {
   );
 }
 
+export function DisplayCard() {
+  const [d, setD] = useState<DisplayState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const load = useCallback(async () => { try { setD(await api<DisplayState>("/api/display")); } catch { /* card shows nothing */ } }, []);
+  useEffect(() => { load(); const h = setInterval(load, 2000); return () => clearInterval(h); }, [load]);
+  const pick = async (page: number) => {
+    setBusy(true);
+    try { setD(await api<DisplayState>("/api/display/page", { method: "POST", json: { page } })); }
+    catch (e) { toast({ title: "The Pico did not take that", body: (e as Error).message, kind: "bad" }); await load(); }
+    finally { setBusy(false); }
+  };
+  if (!d) return null;
+  const rep = d.reported;
+  return (
+    <div className="card">
+      <div className="spread">
+        <h3>2.4" display (ILI9341)</h3>
+        <span className={`chip ${d.firmware_ok ? (rep?.ok ? "ok" : "warn") : "bad"}`}>
+          {!d.firmware_ok ? "FIRMWARE TOO OLD" : rep?.ok ? `DRAWING · ${rep.page}` : rep ? "GAVE UP" : "NO REPORT"}
+        </span>
+      </div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        240 × 320 portrait on SPI1, driven by the Pico. The pins, the 40 MHz speed, MADCTL 0x08 and the
+        initialisation sequence are the ones that worked on the bench; the combined firmware has not been run
+        on the Pico yet, so this is not yet proof that anything appears on the panel.
+      </p>
+      <div className="kv" style={{ fontSize: 12 }}>
+        <span>firmware needed</span>
+        <span className="mono">{d.firmware_required} · reported {d.firmware_reported ?? "—"}</span>
+        <span>radar feed</span>
+        <span className="mono">{d.radar_hz} Hz · {d.radar_sectors} sectors ({d.radar_resolution_deg}°)</span>
+        <span>frames drawn</span><span className="mono">{rep ? `${rep.frames} · ${rep.errors} errors` : "—"}</span>
+        {rep?.error && rep.error !== "-" && <><span>last error</span><span className="mono">{rep.error}</span></>}
+        <span>lines sent</span>
+        <span className="mono">{Object.entries(d.sent).map(([k, v]) => `${k} ${v.lines}`).join(" · ") || "none"}</span>
+        <span>touch</span><span className="faint">{d.touch}</span>
+      </div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
+        <button className={`btn sm ${d.page_setting === -1 ? "primary" : ""}`} disabled={busy}
+                onClick={() => pick(-1)}>Rotate</button>
+        {d.pages.map((p, i) => (
+          <button key={p} className={`btn sm ${d.page_setting === i ? "primary" : ""}`} disabled={busy}
+                  onClick={() => pick(i)}>{p}</button>))}
+      </div>
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{d.note}</div>
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 4 }}>{d.verification}</div>
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 4 }}>{d.buzzer}</div>
+    </div>
+  );
+}
+
 export function Hardware() {
   const { status: s, rf } = useLive();
   const toast = useToast();
@@ -1152,6 +1204,7 @@ export function Hardware() {
           )}
         </div>
         <IdentifyCard />
+        <DisplayCard />
         <DiagnosticsCard />
         <IndicatorCard cfg={cfg} patch={patch} />
         <div className="card">

@@ -39,12 +39,16 @@ def test_pico_disconnect_and_reconnect_do_not_restart_the_app(cl):
     assert cl.get("/api/status").json()["uptime_s"] >= before      # same process, never restarted
 
 
-def test_status_reports_the_shared_pico_link_and_the_planned_tft(cl):
+def test_status_reports_the_shared_pico_link_and_the_unverified_tft(cl):
     s = cl.get("/api/status").json()
     assert "one shared USB serial link" in s["pico"]["role"]
-    assert s["tft"]["status"] == "PLANNED / NOT FUNCTIONAL"
-    assert s["tft"]["verified"] is False and s["tft"]["controller"] == "not identified"
-    assert "GP15" in s["tft"]["conflict"]                          # buzzer/backlight clash is recorded
+    assert s["tft"]["status"] == "IMPLEMENTED IN FIRMWARE 3.0"
+    assert s["tft"]["verified"] is False and s["tft"]["controller"] == "ILI9341"
+    assert s["tft"]["controller"] == "ILI9341" and s["tft"]["implemented"] is True
+    # Implemented from a bench run, but the combined firmware has never run on the Pico.
+    assert s["tft"]["verified"] is False and "PENDING" in s["tft"]["verification"]
+    assert "GP15 (pin 20)" == s["tft"]["pins"]["LED"]              # the backlight owns GP15 now
+    assert "no buzzer is wired" in s["tft"]["buzzer"]
 
 
 def test_optimization_profiles_are_validated_and_reported(cl):
@@ -390,3 +394,77 @@ def test_an_unknown_calibration_kind_is_still_refused(cl):
     r = cl.post("/api/calibration/collect",
                 json={"sensor": "R", "reference_m": 1.5, "duration_s": 1.0, "kind": "guesswork"})
     assert r.status_code == 400 and "calibration, field_test or cross" in r.text
+
+
+# ----------------------------------------------------------------------------- the ILI9341 display (Phase 4)
+def test_the_display_endpoint_tells_the_truth_about_what_is_verified(cl):
+    d = cl.get("/api/display").json()
+    assert d["implemented"] is True and d["controller"] == "ILI9341"
+    assert d["pages"] == ["MAIN", "RADAR", "PROXIMITY", "STATUS"]
+    assert d["firmware_required"] == "3.0"
+    # No Pico is reachable in these tests, so nothing may claim to be working.
+    assert d["firmware_ok"] is False and d["reported"] is None
+    assert d["verified"] is False and "has not yet been run on the Pico" in d["verification"]
+    assert "ran" in d["bench_verified"] and "bantay_tft_lamp_test.py" in d["bench_verified"]
+
+
+def test_the_display_reports_its_own_radar_coarseness(cl):
+    d = cl.get("/api/display").json()
+    assert d["radar_sectors"] == 36 and d["radar_resolution_deg"] == 10.0
+    assert "no LiDAR" in d["note"] and "NO HOST DATA" in d["note"]
+
+
+def test_choosing_a_display_page_is_validated(cl):
+    assert cl.post("/api/display/page", json={"page": 4}).status_code == 400
+    assert cl.post("/api/display/page", json={"page": -2}).status_code == 400
+
+
+def test_choosing_a_page_without_a_pico_reports_the_firmware_requirement(cl):
+    r = cl.post("/api/display/page", json={"page": 1})
+    assert r.status_code == 409 and "3.0" in r.text
+
+
+def test_the_radar_feed_sends_nothing_while_the_lidar_data_is_not_fresh():
+    """The Pico has no LiDAR of its own, so a stale frame must produce no frame at all, not zeros."""
+    from backend.app import engine
+    cfg = engine.cfg.get()
+    assert engine.radar_sectors(None, cfg, time.time()) is None
+    stale = {"t": 0.0, "t_wall": 0.0, "points": [[1.0, 0.0, 1]]}
+    assert engine.radar_sectors(stale, cfg, time.time()) is None
+
+
+def test_the_radar_feed_puts_a_forward_object_in_the_forward_sector():
+    from backend.app import engine
+    from backend import vehicle
+    cfg = dict(engine.cfg.get())
+    now = time.time()
+    px, py = vehicle.to_plot(2.0, 0.0, cfg)          # 2 m straight ahead in the VEHICLE frame
+    frame = {"t": now, "t_wall": now, "points": [[px, py, 1]]}
+    step, dms = engine.radar_sectors(frame, cfg, now)
+    assert step == 10.0 and len(dms) == 36
+    assert dms[0] == 20, "2 m forward must land in sector 0 as 20 decimetres"
+    assert sum(1 for d in dms if d) == 1, "one object must not be smeared across sectors"
+
+
+def test_the_radar_feed_never_invents_a_return_for_an_empty_sector():
+    from backend.app import engine
+    from backend import vehicle
+    cfg = dict(engine.cfg.get())
+    now = time.time()
+    px, py = vehicle.to_plot(0.0, 3.0, cfg)          # 3 m to the LEFT
+    frame = {"t": now, "t_wall": now, "points": [[px, py, 1]]}
+    _step, dms = engine.radar_sectors(frame, cfg, now)
+    assert dms[9] == 30, "left is +90 degrees, which is sector 9 of 36"
+    assert all(d == 0 for i, d in enumerate(dms) if i != 9)
+
+
+def test_background_points_are_not_sent_to_the_radar_page():
+    """kind 0 is a filtered background point: the screen shows foreground, as the app's own view does."""
+    from backend.app import engine
+    from backend import vehicle
+    cfg = dict(engine.cfg.get())
+    now = time.time()
+    px, py = vehicle.to_plot(2.0, 0.0, cfg)
+    frame = {"t": now, "t_wall": now, "points": [[px, py, 0]]}
+    _step, dms = engine.radar_sectors(frame, cfg, now)
+    assert all(d == 0 for d in dms)

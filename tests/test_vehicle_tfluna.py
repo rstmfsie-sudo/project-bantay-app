@@ -79,7 +79,9 @@ def test_firmware_lines_are_accepted_by_the_app():
     assert checksum_ok(fw.boot_line()) and parse_line(fw.boot_line())["fw"] == fw.FW_VERSION
     assert [fw.level_for(cm, "OK") for cm in (30, 80, 150, 500)] == [3, 2, 1, 0]
     assert fw.level_for(30, "STALE") == 0 and fw.level_for(-1, "OK") == 0   # only fresh, valid readings warn
-    assert fw.led_on(0, 123) == 0 and fw.buzzer_on(0, 0) is False
+    assert fw.led_on(0, 123) == 0
+    # The buzzer was removed in firmware 3.0: GP15 is the display backlight and no buzzer is wired.
+    assert not hasattr(fw, "buzzer_on")
 
 
 # ----------------------------------------------------------------------------- app-side protocol

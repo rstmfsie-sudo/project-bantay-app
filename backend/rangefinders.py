@@ -80,6 +80,11 @@ def parse_line(line: str) -> dict | None:
             # so this is what it WOULD drive, never evidence that a lamp lit up.
             return {"type": "IND", "left": f[1], "left_on": f[2] == "1", "right": f[3],
                     "right_on": f[4] == "1", "enabled": f[5] == "1"}
+        if f[0] == "LCD" and len(f) == 6:
+            # The firmware's own report on the display. `ok` 0 means it gave up drawing; measurement is
+            # unaffected either way. This is what the Pico says, not proof that anything is visible.
+            return {"type": "LCD", "page": f[1], "ok": f[2] == "1", "frames": int(f[3]),
+                    "errors": int(f[4]), "error": f[5]}
         if f[0] == "BOOT" and len(f) == 3:
             return {"type": "BOOT", "fw": f[1], "sensors": f[2]}
         if f[0] == "ERR":
@@ -165,6 +170,8 @@ class LinkStatus:
     last_t: float | None = None
     connects: int = 0
     lamps: dict | None = None          # last $IND line: the Pico's lamp intent, not proof a lamp is lit
+    display: dict | None = None        # last $LCD line: what the firmware says about the ILI9341 panel
+    sent: dict = field(default_factory=dict)   # {kind: (count, last_t)} of what the app wrote to the Pico
 
 
 class RangefinderLink(threading.Thread):
@@ -213,28 +220,68 @@ class RangefinderLink(threading.Thread):
         """
         return {v["pos"]: (v["t_sensor"] if v["m"] is not None else None) for v in self.views(now)}
 
-    def send_command(self, body: str) -> bool:
-        """Write ONE '$body*HH' line to the Pico. Used only for the indicator self-test.
+    def firmware_tuple(self) -> tuple:
+        """The Pico's reported firmware as (major, minor), or (0, 0) when it has not said."""
+        try:
+            return tuple(int(x) for x in (self.status.firmware or "").split(".")[:2])
+        except ValueError:
+            return (0, 0)
+
+    def send_command(self, body: str, min_fw=(2, 2), kind: str = "cmd", quiet: bool = False) -> bool:
+        """Write ONE '$body*HH' line to the Pico.
 
         Firmware 2.2 and later drains its USB input every cycle; older firmware never reads, so writing to
-        it would fill the receive buffer and block. Refused unless the Pico reported 2.2 or later.
+        it would fill the receive buffer and block both sides. Each command states the firmware it needs:
+        2.2 for $TEST, 3.0 for $PAGE, $ST and $RAD.
+
+        `quiet` is for the display feed, which runs continuously: a missing Pico or an old firmware returns
+        False instead of raising, so a display update can never interrupt measurement or fill the log.
         """
-        fw = self.status.firmware or ""
-        try:
-            major_minor = tuple(int(x) for x in fw.split(".")[:2])
-        except ValueError:
-            major_minor = (0, 0)
-        if major_minor < (2, 2):
-            raise RuntimeError(f"Pico firmware {fw or 'unknown'} does not read commands: upload v2.2 or later")
+        fw = self.firmware_tuple()
+        if fw < tuple(min_fw):
+            if quiet:
+                return False
+            need = ".".join(str(x) for x in min_fw)
+            raise RuntimeError(f"Pico firmware {self.status.firmware or 'unknown'} does not accept this "
+                               f"command: upload v{need} or later")
         ser = self._ser
         if ser is None:
+            if quiet:
+                return False
             raise RuntimeError("Pico is not connected")
         cs = 0
         for ch in body:
             cs ^= ord(ch)
-        with self.lock:
-            ser.write(("$%s*%02X\n" % (body, cs)).encode())
+        try:
+            with self.lock:
+                ser.write(("$%s*%02X\n" % (body, cs)).encode())
+        except Exception as e:                  # unplugged mid-write: the reader thread will reconnect
+            if quiet:
+                return False
+            raise RuntimeError(f"Could not write to the Pico: {type(e).__name__}: {e}")
+        n, _t = self.status.sent.get(kind, (0, None))
+        self.status.sent[kind] = (n + 1, time.time())
         return True
+
+    def send_page(self, page: int) -> bool:
+        """Ask the firmware to show one display page, or -1 for automatic rotation."""
+        return self.send_command("PAGE,%d" % int(page), min_fw=(3, 0), kind="page")
+
+    def send_state(self, lidar: int, objects: int, risk: str, source: str) -> bool:
+        """Send the display-only facts that only the PC knows. It can never change a lamp or a level."""
+        risk = (risk or "UNKNOWN").replace(",", "")[:10]
+        source = (source or "?").replace(",", "")[:10]
+        return self.send_command("ST,%d,%d,%s,%s" % (int(lidar), max(0, int(objects)), risk, source),
+                                 min_fw=(3, 0), kind="state", quiet=True)
+
+    def send_radar(self, step_deg: float, decimetres) -> bool:
+        """Send one radar frame: nearest range per angular sector, in decimetres, 0 meaning no return.
+
+        The Pico has no LiDAR, so this is the only way its radar page can show real points. Nothing is
+        interpolated: a sector with no measured return is sent as 0 and the firmware draws nothing there.
+        """
+        body = "RAD,%d,%s" % (int(round(step_deg * 10)), ",".join(str(int(d)) for d in decimetres))
+        return self.send_command(body, min_fw=(3, 0), kind="radar", quiet=True)
 
     def reconnect(self):
         """Drop the serial connection; the thread reopens it on its next cycle (no restart of the app)."""
@@ -293,6 +340,9 @@ class RangefinderLink(threading.Thread):
             elif msg["type"] == "DIAG":
                 s = self.sensors[msg["id"]]
                 s.frames_ok, s.frames_bad, s.bytes = msg["frames_ok"], msg["frames_bad"], msg["bytes"]
+            elif msg["type"] == "LCD":
+                st.display = {k: msg[k] for k in ("page", "ok", "frames", "errors", "error")}
+                st.display["t"] = now
             elif msg["type"] == "IND":
                 st.lamps = {k: msg[k] for k in ("left", "left_on", "right", "right_on", "enabled")}
                 st.lamps["t"] = now

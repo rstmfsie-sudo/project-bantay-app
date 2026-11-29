@@ -58,11 +58,70 @@ section is released yet, and each stage is listed only once its own tests pass.
   copied out of a datasheet.
 - 68 new tests for timing, freshness and alignment, plus 9 for the diagnostics and cross-sensor endpoints.
 
+### Stage B — the ILI9341 display and the Pico firmware (Phases 2, 4, 7)
+
+**Pico firmware 3.0.** The buzzer is gone and GP15 is the display backlight. The researcher confirmed on
+2026-11-29 that no buzzer is wired to that pin, which settles the GP15 conflict that 1.2 recorded as
+blocking: the backlight and a piezo could not both own it. Audible warnings are produced by the PC app,
+which is where they have always come from in practice.
+
+**The display is driven from the bench script that actually worked**, `firmware/bench/bantay_tft_lamp_test.py`.
+Its pins, SPI1 at 40 MHz, MADCTL `0x36 = 0x08` for portrait and BGR, and its initialization sequence are
+reproduced, and tests assert that the firmware has not drifted from it. Two ordering rules out of that script
+are now written down and tested, because breaking either takes hardware away:
+
+- `SPI(1, ...)` is created with no `miso=` and **before UART1**, because SPI1's RX can land on GP8, which is
+  UART1's TX for the LEFT TF-Luna.
+- `rst`, `dc`, `cs` and `bl` are constructed **after** `SPI(1, ...)`, because SPI1's default RX pin is GP12,
+  which is the display's RESET.
+
+**Four pages**, rotating every 6 seconds since the touch pins are not connected and no touch controls are
+offered: MAIN, RADAR, PROXIMITY and STATUS. A measured level of WARNING or worse pins the PROXIMITY page,
+because rotating away from a live warning would be the one moment the screen is useless. The app can select a
+page from the Hardware tab or `POST /api/display/page`.
+
+**The radar page is real 2-D data, and it is honest about whose data it is.** The YDLIDAR is a single-plane
+360° 2-D scanner connected to the PC, not to the Pico, so the app sends one nearest range per angular sector
+(36 sectors, 10°, 2 Hz by default) over the existing link and the firmware plots those. A sector with no
+measured return is sent as `0` and nothing is drawn there: no point is interpolated, carried over from a
+neighbour or invented. Without a fresh frame the page says **NO HOST DATA** and draws nothing at all, and it
+labels its own 10° coarseness on screen.
+
+**The display can never cost a reading.** Redraws are capped at 5 Hz and only the fields whose text or colour
+changed are written; static labels and the radar rings are drawn once per page entry; radar points are erased
+individually rather than by repainting the screen. Every drawing call is guarded, an error is counted and
+published in a new `$LCD` line, and after five consecutive errors the backlight goes down, the display is
+given up on and the sensor loop carries on untouched. The sensor UARTs hold 512 bytes, about 560 ms of frames
+at 20 Hz, so a redraw cannot lose one.
+
+**Nothing the app sends can change a warning.** The three new commands — `$PAGE`, `$ST` and `$RAD` — are
+display-only, and the firmware ignores them for every lamp, LED and level decision; those still come from the
+Pico's own TF-Luna readings, so the warning outputs keep working with the PC unplugged. A test asserts it.
+Each command declares the firmware it needs (2.2 for `$TEST`, 3.0 for the rest), and the continuous display
+feed writes quietly: an absent Pico or old firmware returns False instead of raising or filling the log.
+
+**Honest status.** The app no longer calls the display PLANNED. It reports it as implemented in firmware 3.0,
+quotes the bench run as the evidence for the pins and settings, and keeps `verified: false` with the reason:
+the combined firmware that drives the display *and* three sensors *and* two lamps at once has never been run
+on the Pico, because the only unit is the researcher's and the flash is theirs to perform.
+
+**Still not measured:** the panel's current, the backlight's current, and the headroom left on the Pico's
+3.3 V regulator with the three sensors and both lamps also drawing. The bench run shows the arrangement
+starts; it does not show what margin is left.
+
+- 56 new display tests, plus 8 for the radar feed and the display endpoints. All 11 pure functions of the
+  tested sensor path in firmware 2.2 are **byte-identical** in 3.0, asserted by an AST comparison against
+  `firmware/pico_backup/main_v2.2_2026-11-29.py`; only `buzzer_on` was removed.
+- Two layout bugs found by the tests and fixed before any upload: fields that ran off the bottom of the
+  320 px panel, and a frame counter that outgrew the 240 px width after a few hours at 20 Hz.
+
 ### Still to do in 1.3.0
 
-Stages B to G of `docs/AUDIT_1.3.0.md`: the ILI9341 display in the firmware, sound and Traffic Mode work,
-browser and mobile access with authentication, the three simulation scenarios, the offline manual, and the
-benchmarks and release.
+Stages C to G of `docs/AUDIT_1.3.0.md`: sound and Traffic Mode work, browser and mobile access with
+authentication, the three simulation scenarios, the offline manual, and the benchmarks and release.
+
+Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
+researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.
 
 ---
 

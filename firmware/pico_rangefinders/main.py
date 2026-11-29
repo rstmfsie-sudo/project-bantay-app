@@ -1,6 +1,7 @@
-# PROJECT B.A.N.T.A.Y. - Raspberry Pi Pico W firmware (MicroPython 1.22+)            version 2.0
+# PROJECT B.A.N.T.A.Y. - Raspberry Pi Pico W firmware (MicroPython 1.22+)            version 3.0
 # Reads THREE Benewake TF-Luna sensors (Left / Right / Rear), streams structured, checksummed readings
-# to the PC app over USB serial, and drives warning LEDs + a quiet buzzer from levels the app sends back.
+# to the PC app over USB serial, drives the two 22 mm indicator lamps and the warning LEDs from its OWN
+# measurements, and shows four pages on a 2.4 inch ILI9341 SPI display.
 #
 # WIRING (pins confirmed from the firmware that was on the Pico on 2026-11-27, backed up in firmware/pico_backup/;
 # all three sensors answered on these pins in a live test. The LEFT/RIGHT labels were corrected on 2026-11-28
@@ -13,7 +14,25 @@
 #   All TF-Luna: 5 V + GND.
 #
 # OTHER PINS (firmware choice, change freely): LEDs GP18 left, GP19 right, GP20 status (through resistors;
-#   12 V lamps need a transistor); buzzer GP15.
+#   12 V lamps need a transistor).
+#
+# 2.4 inch ILI9341 SPI DISPLAY, 240x320, red 14-pin module. Pins and settings are those PROVEN on the
+# bench by firmware/bench/bantay_tft_lamp_test.py, which the researcher ran successfully:
+#   SCK GP10 (pin 14)   MOSI/SDI GP11 (pin 15)   RESET GP12 (pin 16)   DC GP13 (pin 17)
+#   CS GP14 (pin 19)    LED/backlight GP15 (pin 20, HIGH = on)   VCC 3V3(OUT) pin 36   GND pin 18
+#   MISO/SDO is NOT connected. The touch pins (T_CLK, T_CS, T_DIN, T_DO, T_IRQ) are NOT connected, so
+#   this firmware offers no touch controls; pages rotate on a timer and the app may select one.
+#   SPI1 at 40 MHz, MADCTL (0x36) = 0x08: portrait, BGR, the orientation the researcher confirmed.
+#   TWO ORDERING RULES, both load-bearing, both taken from the bench reference:
+#     1. SPI(1, ...) is created with NO miso= and BEFORE UART1. SPI1 RX can land on GP8, which is
+#        UART1 TX, so creating the display bus after the sensor UART would steal the LEFT TF-Luna.
+#     2. rst/dc/cs/bl are constructed AFTER SPI(1, ...), because the SPI1 default RX pin is GP12, which
+#        is the display RESET line. Constructing them first lets the SPI constructor claim RESET.
+#   GP15 was the buzzer in firmware 2.x. The researcher confirmed on 2026-11-29 that no buzzer is wired,
+#   so GP15 now belongs to the display and the buzzer is gone from this firmware. Audible warnings are
+#   produced by the PC app, which is where they always came from in practice.
+#   A DISPLAY FAULT NEVER STOPS MEASUREMENT: every draw is guarded, and after LCD_FAIL_LIMIT errors the
+#   display is given up on and the sensor loop carries on untouched.
 #
 # 22 mm METAL INDICATOR LAMPS (soldered by the researcher on 2026-11-28, NOT yet electrically verified):
 #   LEFT   RED GP0 (pin 1)   YELLOW GP1 (pin 2)   GREEN GP2 (pin 4)    GND pin 3
@@ -35,20 +54,32 @@
 #       status OK | WEAK | STALE (no valid frame for 300 ms) | NODATA (no byte ever) | BADFRAMES (bytes, no valid frame)
 #   $DIAG,<seq>,<ms>,<id>,<frames_ok>,<frames_bad>,<bytes>*HH      once per second per sensor
 #   $IND,<left_color>,<left_on>,<right_color>,<right_on>,<enabled>*HH   once per second: lamp intent
-# WARNINGS ARE COMPUTED HERE: the Pico drives its own LEDs, buzzer and indicator lamps from its own TF-Luna
+#   $LCD,<page>,<ok>,<frames>,<errors>,<err_text>*HH               once per second: display state
+# WARNINGS ARE COMPUTED HERE: the Pico drives its own LEDs and indicator lamps from its own TF-Luna
 # distances (below), so it keeps warning even when the PC is gone.
-# ONE COMMAND FROM THE APP, for testing one indicator output at a time (firmware 2.2 and later):
-#   $TEST,<channel>,<0|1>*HH       channel = left_red | left_yellow | left_green | right_* | all
-#       It only works while OUTPUTS_ENABLED is True, it expires after TEST_HOLD_MS so a lamp is never left
-#       on, and it never touches a sensor. The firmware now DRAINS its USB input every cycle, which is why
-#       the app may write at all: unread bytes would fill the receive buffer, block the PC's write and stop
-#       Ctrl-C from reaching the REPL (Thonny / mpremote). Nothing else sent by the app is acted on.
+# COMMANDS FROM THE APP. The firmware DRAINS its USB input every cycle, which is why the app may write at
+# all: unread bytes would fill the receive buffer, block the PC write and stop Ctrl-C from reaching the
+# REPL (Thonny / mpremote). Anything not listed here is ignored.
+#   $TEST,<channel>,<0|1>*HH     channel = left_red | left_yellow | left_green | right_* | all  (fw 2.2+)
+#       It only works while OUTPUTS_ENABLED is True, it expires after TEST_HOLD_MS so a lamp is never
+#       left on, and it never touches a sensor.
+#   $PAGE,<0-3>*HH               select a display page, or -1 for automatic rotation          (fw 3.0+)
+#   $ST,<lidar>,<objects>,<risk>,<source>*HH                                                 (fw 3.0+)
+#       What only the PC knows: lidar 0 none / 1 scanning / 2 stale, object count, risk word, source
+#       word. DISPLAY ONLY. It can never change a lamp, an LED or a measured level; those come from this
+#       Pico own TF-Luna readings, so the warning outputs keep working with the PC unplugged.
+#   $RAD,<step_deg_x10>,<dm0>,<dm1>,...*HH                                                   (fw 3.0+)
+#       One nearest range per angular sector for the radar page, in DECIMETRES, 0 meaning no return.
+#       The Pico has no LiDAR of its own, so without a fresh $RAD the radar page says NO HOST DATA and
+#       draws nothing. It never invents a scan point.
 #
-# STATUS: protocol/parsing logic is unit-tested on a PC and compiles with mpy-cross. Uploaded to the Pico on
-# 2026-11-27; its live output was not yet observed (devices were unplugged right after the upload).
+# STATUS: protocol, page-layout and parsing logic are unit-tested on a PC. The display pins and settings
+# come from a bench run the researcher performed; THIS COMBINED FIRMWARE HAS NOT YET RUN ON THE PICO,
+# because the only unit is the researcher own and the flash is theirs to perform. firmware/pico_backup/
+# keeps v2.2 and v2.1.
 # Install: close the BANTAY app, open Thonny, File > Save as > Raspberry Pi Pico > main.py, reset the Pico.
 
-FW_VERSION = "2.2"
+FW_VERSION = "3.0"
 FRAME_LEN = 9
 STALE_MS = 300
 PERIOD_MS = 50
@@ -57,8 +88,21 @@ BOOT_MS = 10000
 # warning levels from a sensor's own distance (cm): DANGER / WARNING / CAUTION. Research values, not certified;
 # the same defaults as the app's Settings (prox_danger_m / prox_warning_m / prox_caution_m).
 DANGER_CM, WARNING_CM, CAUTION_CM = 50, 100, 200
-BUZZER_VOLUME = 1500            # PWM duty 0..65535 (~2 %): quiet on a passive piezo. 0 = silent
-BUZZER_HZ = 2400
+# ---- 2.4 inch ILI9341 display (pins and settings from firmware/bench/bantay_tft_lamp_test.py) ----
+TFT_W, TFT_H = 240, 320
+TFT_SPI_HZ = 40000000           # the speed the bench run used successfully; diagnose before lowering it
+TFT_MADCTL = 0x08               # portrait, BGR, the confirmed orientation
+TFT_SCK, TFT_MOSI, TFT_RST, TFT_DC, TFT_CS, TFT_BL = 10, 11, 12, 13, 14, 15
+LCD_PERIOD_MS = 200             # at most 5 redraws a second, and only of the fields that changed
+LCD_ROTATE_MS = 6000            # automatic page rotation; there is no touchscreen to change pages with
+LCD_FAIL_LIMIT = 5              # consecutive draw errors after which the display is given up on
+LCD_PAGES = ("MAIN", "RADAR", "PROXIMITY", "STATUS")
+RAD_STALE_MS = 2000             # no $RAD for this long: the radar page says NO HOST DATA
+HOST_STALE_MS = 3000            # no $ST for this long: the PC is reported absent, measurement continues
+RAD_MAX_SECTORS = 180           # a longer $RAD line is rejected rather than truncated
+STDIN_MAX = 640                 # $RAD is the longest line the app may send
+RADAR_RINGS_M = (1.0, 2.0, 4.0)
+RADAR_MAX_M = 6.0               # the radar page outer edge
 
 # id, name, position, interface, pins  (positions: L left, R right, B rear/back)
 # The id is bound to the peripheral, not to the side: id 1 is always UART0, id 2 always UART1, id 3 always I2C0.
@@ -244,23 +288,346 @@ def parse_test_command(body):
     return chan, f[2].strip() == "1"
 
 
-def buzzer_on(level, now_ms):
-    """Soft beep once a second (caution), twice a second (warning), quick triple (danger)."""
-    if level == 1:
-        return now_ms % 1000 < 60
-    if level == 2:
-        return now_ms % 500 < 60
-    if level >= 3:
-        p = now_ms % 600
-        return p < 50 or 100 <= p < 150 or 200 <= p < 250
-    return False
+# ------------------------------------------------------------------ display logic (unit-tested on a PC)
+# Everything here is pure: it takes numbers and returns text, colours or coordinates. The SPI writes live in
+# main(). That is what lets the four pages be tested on a PC without a display attached.
+
+def rgb565(r, g, b):
+    """16-bit colour, the format MADCTL 0x08 expects (BGR order is handled by the panel, not here)."""
+    return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
+
+
+C_BLACK = 0x0000
+C_WHITE = 0xFFFF
+C_GREY = rgb565(120, 125, 135)
+C_RED = rgb565(255, 40, 30)
+C_YELLOW = rgb565(255, 210, 0)
+C_GREEN = rgb565(0, 200, 70)
+C_BLUE = rgb565(70, 150, 255)
+# Level 0..3 as this firmware measures them in level_for(): safe, caution, warning, danger. These are the
+# PICO own thresholds (DANGER_CM / WARNING_CM / CAUTION_CM), not the app four alert levels, and the STATUS
+# page says so. The colours match backend/indicators.py LEVEL_COLOR so a lamp and the screen cannot disagree.
+LEVEL_COLOR_565 = (C_GREEN, C_YELLOW, C_RED, C_RED)
+LEVEL_WORD = ("SAFE", "CAUTION", "WARNING", "DANGER")
+LEVEL_SHORT = ("SAFE", "CAUT", "WARN", "DANG")
+SIDE_NAME = {"L": "LEFT", "R": "RIGHT", "B": "REAR"}
+# Why a sensor is not giving a distance, short enough to fit beside the reading at scale 2.
+STATUS_SHORT = {"OK": "", "WEAK": "WEAK SIGNAL", "STALE": "STALE", "NODATA": "NO DATA",
+                "BADFRAMES": "BAD FRAMES"}
+
+
+def dist_text(cm, status):
+    """A distance is printed only when the sensor actually reported one. Never a stale or weak value."""
+    if status != "OK" or cm is None or cm < 0:
+        return "--.--"
+    return "%.2f" % (cm / 100.0)
+
+
+def age_text(age_ms):
+    """How old something is, or ABSENT when it never arrived. No age is ever shown as zero by default."""
+    if age_ms is None:
+        return "ABSENT"
+    if age_ms < 1000:
+        return "%dms" % age_ms
+    return "%.1fs" % (age_ms / 1000.0)
+
+
+def short_count(n):
+    """A frame counter that still fits the panel after hours of running.
+
+    frames_ok grows at about 20 a second per sensor, so it reaches seven digits in under a day. Printing it
+    in full pushed the row off a 240 px screen, which is worse than rounding it.
+    """
+    n = int(n)
+    if n < 10000:
+        return "%d" % n
+    if n < 1000000:
+        return "%dk" % (n // 1000)
+    return "%.1fM" % (n / 1000000.0)
+
+
+def page_select(forced_page, auto_index, overall_level):
+    """Which page to show. A page the app asked for wins; otherwise a WARNING or worse pins PROXIMITY.
+
+    There is no touchscreen, so pages rotate on a timer. Rotating away from a live warning would be the one
+    moment the screen is useless, which is why a level of 2 or more holds the numbers on screen.
+    """
+    n = len(LCD_PAGES)
+    if forced_page is not None and 0 <= forced_page < n:
+        return forced_page
+    if overall_level >= 2:
+        return LCD_PAGES.index("PROXIMITY")
+    return auto_index % n
+
+
+def host_fields(host, host_age_ms):
+    """The three things only the PC can tell us, or honest placeholders when it is not talking to us."""
+    live = host is not None and host_age_ms is not None and host_age_ms <= HOST_STALE_MS
+    if not live:
+        return ("HOST: ABSENT", C_GREY), ("LIDAR: ?", C_GREY), ("OBJECTS: ?", C_GREY)
+    lidar = ("NONE", "SCAN", "STALE")[min(max(host.get("lidar", 0), 0), 2)]
+    lidar_col = (C_GREY, C_GREEN, C_YELLOW)[min(max(host.get("lidar", 0), 0), 2)]
+    return (("HOST: LIVE", C_GREEN), ("LIDAR: " + lidar, lidar_col),
+            ("OBJECTS: %d" % host.get("objects", 0), C_WHITE))
+
+
+def page_fields(page, st):
+    """Fields for one page as (key, x, y, scale, text, colour).
+
+    The renderer draws a field only when its text or colour changed since the last time, which is what keeps
+    a 240x320 panel readable at 5 Hz without ever blocking the sensor loop. `key` identifies the slot.
+    """
+    name = LCD_PAGES[page % len(LCD_PAGES)]
+    host, lidar, objects = host_fields(st.get("host"), st.get("host_age_ms"))
+    lv = st.get("levels", {})
+    rd = st.get("readings", {})
+    overall = st.get("overall", 0)
+    out = [("title", 8, 6, 2, "BANTAY " + st.get("fw", FW_VERSION), C_WHITE),
+           ("page", 8, 28, 2, name, C_BLUE)]
+    if name == "MAIN":
+        out.append(("state", 8, 58, 3, LEVEL_WORD[min(max(overall, 0), 3)], LEVEL_COLOR_565[min(max(overall, 0), 3)]))
+        out.append(("host", 8, 96, 2, host[0], host[1]))
+        out.append(("lidar", 8, 118, 2, lidar[0], lidar[1]))
+        out.append(("objects", 8, 140, 2, objects[0], objects[1]))
+        y = 176
+        for pos in ("L", "R", "B"):
+            cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
+            level = min(max(lv.get(pos, 0), 0), 3)
+            col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
+            out.append(("m_" + pos, 8, y, 2, "%s %sm" % (pos, dist_text(cm, status)), col))
+            out.append(("w_" + pos, 136, y, 2, LEVEL_SHORT[level] if status == "OK" else "----", col))
+            y += 26
+    elif name == "RADAR":
+        fresh = st.get("radar") is not None and (st.get("radar_age_ms") or 0) <= RAD_STALE_MS
+        step = st["radar"][0] if st.get("radar") else None
+        out.append(("note", 8, 288, 2, ("%.0f deg sectors" % step) if (fresh and step) else "NO HOST DATA",
+                    C_GREY if fresh else C_YELLOW))
+        # The Pico has no LiDAR. Without a fresh $RAD nothing is drawn, and the page says why.
+        out.append(("src", 8, 308, 1, "sent by the app" if fresh else "the Pico has no LiDAR of its own",
+                    C_GREY))
+    elif name == "PROXIMITY":
+        y = 58
+        for pos in ("L", "R", "B"):
+            cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
+            level = min(max(lv.get(pos, 0), 0), 3)
+            col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
+            out.append(("n_" + pos, 8, y, 2, SIDE_NAME[pos], C_WHITE))
+            out.append(("d_" + pos, 8, y + 22, 3, dist_text(cm, status), col))
+            out.append(("s_" + pos, 8, y + 52, 2,
+                        LEVEL_WORD[level] if status == "OK" else STATUS_SHORT.get(status, status), col))
+            y += 84
+    else:                                   # STATUS
+        fr = st.get("frames", {})
+        out.append(("up", 8, 58, 2, "UP %ds" % int((st.get("uptime_ms") or 0) / 1000), C_WHITE))
+        out.append(("lamps", 8, 80, 2, "LAMPS " + ("ON" if st.get("lamp_enabled") else "OFF"),
+                    C_GREEN if st.get("lamp_enabled") else C_GREY))
+        out.append(("host2", 8, 102, 2, host[0], host[1]))
+        out.append(("hage", 8, 124, 2, "AGE " + age_text(st.get("host_age_ms")), C_GREY))
+        out.append(("rage", 8, 146, 2, "RADAR " + age_text(st.get("radar_age_ms")), C_GREY))
+        out.append(("lcd", 8, 168, 2, "LCD %d/%de" % (st.get("lcd_frames", 0), st.get("lcd_errors", 0)), C_GREY))
+        out.append(("mem", 8, 190, 2, "MEM %s" % (("%dk" % (st["mem_free"] // 1024)) if st.get("mem_free") else "?"), C_GREY))
+        out.append(("fhdr", 8, 218, 2, "FRAMES OK/BAD", C_WHITE))
+        y = 240
+        for pos in ("L", "R", "B"):
+            ok, bad = fr.get(pos, (0, 0))
+            out.append(("f_" + pos, 8, y, 2, "%s %s/%s" % (pos, short_count(ok), short_count(bad)),
+                        C_GREY if bad == 0 else C_YELLOW))
+            y += 22
+        # These are the PICO's own thresholds, not the app's four alert levels. Saying so on the screen
+        # stops the two vocabularies being read as one.
+        out.append(("thr", 8, 292, 1, "Pico thresholds %d/%d/%d cm"
+                    % (DANGER_CM, WARNING_CM, CAUTION_CM), C_GREY))
+        out.append(("thr2", 8, 304, 1, "its own, not the app levels", C_GREY))
+    return out
+
+
+def radar_points(step_deg, dms, cx, cy, px_per_m, max_m=RADAR_MAX_M):
+    """Screen coordinates for one $RAD frame. Forward points UP, vehicle left is screen left.
+
+    Bearings follow the project convention: forward 0, left +90, right -90, rear 180, measured
+    counter-clockwise. A sector with 0 decimetres means NO RETURN and is dropped, never drawn at the origin
+    and never filled in from a neighbour.
+    """
+    import math
+    out = []
+    for i, dm in enumerate(dms):
+        if dm <= 0:
+            continue
+        r = dm / 10.0
+        if r > max_m:
+            continue
+        a = math.radians(i * step_deg)
+        xv, yv = r * math.cos(a), r * math.sin(a)
+        out.append((int(round(cx - yv * px_per_m)), int(round(cy - xv * px_per_m))))
+    return out
+
+
+def parse_command(body):
+    """Decode one command body from the app. Returns a tuple or None; None means ignore it.
+
+    ("test", channel, on) | ("page", n) | ("state", dict) | ("radar", step_deg, [dm, ...])
+    Nothing here can change a measured level: "state" and "radar" are display data only.
+    """
+    f = body.split(",")
+    k = f[0] if f else ""
+    if k == "TEST":
+        c = parse_test_command(body)
+        return ("test", c[0], c[1]) if c else None
+    if k == "PAGE" and len(f) == 2:
+        try:
+            n = int(f[1])
+        except ValueError:
+            return None
+        return ("page", n) if (n == -1 or 0 <= n < len(LCD_PAGES)) else None
+    if k == "ST" and len(f) == 5:
+        try:
+            lidar, objects = int(f[1]), int(f[2])
+        except ValueError:
+            return None
+        if lidar not in (0, 1, 2) or objects < 0:
+            return None
+        return ("state", {"lidar": lidar, "objects": objects, "risk": f[3][:10], "source": f[4][:10]})
+    if k == "RAD" and len(f) >= 3:
+        try:
+            step10 = int(f[1])
+            dms = [int(x) for x in f[2:]]
+        except ValueError:
+            return None
+        if step10 <= 0 or len(dms) > RAD_MAX_SECTORS:
+            return None
+        for d in dms:
+            if d < 0:
+                return None
+        return ("radar", step10 / 10.0, dms)
+    return None
 
 
 # ------------------------------------------------------------------ hardware (only runs on the Pico)
 def main():
+    import gc
     import sys
     import time
-    from machine import I2C, Pin, UART, PWM
+    from machine import I2C, Pin, SPI, UART
+
+    class Tft:
+        """ILI9341 on SPI1, exactly as firmware/bench/bantay_tft_lamp_test.py proved it on this hardware.
+
+        Every public method is guarded by the caller, and `ok` goes False after LCD_FAIL_LIMIT consecutive
+        errors so that a dead display can never stall the sensor loop.
+        """
+
+        def __init__(self):
+            # ORDER MATTERS. SPI1 first, with no miso=, then the control pins: SPI1 default RX is GP12,
+            # which is this display RESET line, so constructing rst first lets SPI steal it back.
+            self.spi = SPI(1, baudrate=TFT_SPI_HZ, polarity=0, phase=0,
+                           sck=Pin(TFT_SCK), mosi=Pin(TFT_MOSI))
+            self.rst = Pin(TFT_RST, Pin.OUT, value=1)
+            self.dc = Pin(TFT_DC, Pin.OUT, value=0)
+            self.cs = Pin(TFT_CS, Pin.OUT, value=1)
+            self.bl = Pin(TFT_BL, Pin.OUT, value=0)
+            self.ok = True
+            self.errors = 0
+            self.frames = 0
+            self.last_error = ""
+            self._fails = 0
+
+        # -------------------------------------------------- primitives (from the bench reference)
+        def cmd(self, c, data=None):
+            self.cs(0)
+            self.dc(0)
+            self.spi.write(bytes([c]))
+            if data:
+                self.dc(1)
+                self.spi.write(bytes(data))
+            self.cs(1)
+
+        def window(self, x0, y0, x1, y1):
+            self.cmd(0x2A, [x0 >> 8, x0 & 0xFF, x1 >> 8, x1 & 0xFF])
+            self.cmd(0x2B, [y0 >> 8, y0 & 0xFF, y1 >> 8, y1 & 0xFF])
+            self.cmd(0x2C)
+
+        def fill(self, x, y, w, h, c):
+            if w <= 0 or h <= 0:
+                return
+            self.window(x, y, x + w - 1, y + h - 1)
+            chunk = bytes([c >> 8, c & 0xFF]) * 256
+            n = w * h
+            self.cs(0)
+            self.dc(1)
+            while n >= 256:
+                self.spi.write(chunk)
+                n -= 256
+            if n:
+                self.spi.write(chunk[: n * 2])
+            self.cs(1)
+
+        def text(self, st, x, y, fg, bg=C_BLACK, scale=2):
+            """Built-in 8x8 font, scaled up. Bytes are swapped for the ILI9341 (big-endian)."""
+            import framebuf
+            w = len(st) * 8
+            if w == 0:
+                return
+            buf = bytearray(w * 8 * 2)
+            fb = framebuf.FrameBuffer(buf, w, 8, framebuf.RGB565)
+            sw = lambda c: ((c & 0xFF) << 8) | (c >> 8)
+            fb.fill(sw(bg))
+            fb.text(st, 0, 0, sw(fg))
+            out = bytearray()
+            for row in range(8):
+                ln = bytearray()
+                for col in range(w):
+                    k = (row * w + col) * 2
+                    ln += bytes(buf[k:k + 2]) * scale
+                for _ in range(scale):
+                    out += ln
+            self.window(x, y, x + w * scale - 1, y + 8 * scale - 1)
+            self.cs(0)
+            self.dc(1)
+            self.spi.write(out)
+            self.cs(1)
+
+        def init(self):
+            self.rst(0)
+            time.sleep_ms(50)
+            self.rst(1)
+            time.sleep_ms(150)
+            self.cmd(0x01)                  # software reset
+            time.sleep_ms(150)
+            self.cmd(0x11)                  # sleep out
+            time.sleep_ms(120)
+            self.cmd(0x3A, [0x55])          # 16-bit colour
+            self.cmd(0x36, [TFT_MADCTL])    # portrait, BGR
+            self.cmd(0x29)                  # display on
+            time.sleep_ms(20)
+            self.fill(0, 0, TFT_W, TFT_H, C_BLACK)
+            self.bl(1)                      # backlight last, so nothing half-drawn is ever shown
+
+        def guard(self, fn, *a):
+            """Run one drawing call. An error is counted and reported, never raised into the sensor loop."""
+            if not self.ok:
+                return False
+            try:
+                fn(*a)
+                self._fails = 0
+                return True
+            except Exception as e:
+                self.errors += 1
+                self._fails += 1
+                self.last_error = str(e).replace(",", ";")[:40]
+                if self._fails >= LCD_FAIL_LIMIT:
+                    self.ok = False
+                    try:
+                        self.bl(0)
+                    except Exception:
+                        pass
+                return False
+
+        def off(self):
+            try:
+                self.bl(0)
+                self.cmd(0x28)              # display off
+            except Exception:
+                pass
 
     class HwUart:
         def __init__(self, uid, tx, rx):
@@ -285,6 +652,18 @@ def main():
                 return None, None
 
     print(boot_line())
+    # THE DISPLAY IS BUILT FIRST, on purpose. SPI1 RX can land on GP8, which is UART1 TX for the LEFT
+    # TF-Luna, so creating this bus after the sensor UART would take the left sensor away. A display that
+    # cannot be built is reported and then ignored: the sensors matter more than the screen.
+    tft = None
+    try:
+        tft = Tft()
+        tft.init()
+        tft.text("BANTAY " + FW_VERSION, 8, 6, C_WHITE, C_BLACK, 2)
+        tft.text("starting", 8, 28, C_GREY, C_BLACK, 2)
+    except Exception as e:
+        print(line("ERR,tft,0,%s" % str(e).replace(",", ";")))
+        tft = None
     sources = {}
     for sid, iface, make in ((1, "UART0", lambda: HwUart(0, 16, 17)),
                              (2, "UART1", lambda: HwUart(1, 8, 9)),
@@ -296,9 +675,9 @@ def main():
     parsers = {s[0]: TFLunaParser() for s in SENSORS}
 
     leds = {"L": Pin(18, Pin.OUT), "R": Pin(19, Pin.OUT), "S": Pin(20, Pin.OUT)}
-    buzzer = PWM(Pin(15))
-    buzzer.freq(BUZZER_HZ)
-    buzzer.duty_u16(0)
+    # There is no buzzer any more. GP15 was a PWM piezo pin in firmware 2.x; the researcher confirmed on
+    # 2026-11-29 that nothing is soldered to it, and the display backlight needs it. Audible warnings come
+    # from the PC app.
     # SAFE STARTUP STATE for the 22 mm indicators. While OUTPUTS_ENABLED is False the pins are left as
     # high-impedance inputs, so an unverified lamp is never driven, not even for an instant at boot.
     lamps = {}
@@ -323,6 +702,39 @@ def main():
     seq = 0
     t0 = time.ticks_ms()
     next_out, next_diag, next_boot, next_i2c = t0, t0, time.ticks_add(t0, BOOT_MS), t0
+    # display state. `drawn` is the dirty-region cache: a field is only redrawn when its text or colour
+    # changed, so a full repaint happens on a page change and never on a routine refresh.
+    next_lcd, next_rotate = t0, time.ticks_add(t0, LCD_ROTATE_MS)
+    page, auto_index, forced_page = 0, 0, None
+    drawn, widest, static_page, last_pts = {}, {}, None, []
+    host, host_ms, radar, radar_ms = None, None, None, None
+
+    def radar_static():
+        """Rings, cross-hairs and the forward marker: drawn once when the radar page is entered."""
+        import math
+        cx, cy = TFT_W // 2, 150
+        px = (TFT_W // 2 - 10) / RADAR_MAX_M
+        tft.fill(0, 48, TFT_W, 220, C_BLACK)
+        for m in RADAR_RINGS_M:
+            r = m * px
+            for k in range(48):
+                a = math.radians(k * 360.0 / 48)
+                tft.fill(int(cx + r * math.cos(a)), int(cy + r * math.sin(a)), 2, 2, C_GREY)
+            tft.text("%dm" % int(m), int(cx + 3), int(cy - r - 8), C_GREY, C_BLACK, 1)
+        tft.fill(cx - 1, cy - int(RADAR_MAX_M * px), 2, int(2 * RADAR_MAX_M * px), C_GREY)
+        tft.fill(cx - int(RADAR_MAX_M * px), cy - 1, int(2 * RADAR_MAX_M * px), 2, C_GREY)
+        tft.text("FWD", cx - 12, cy - int(RADAR_MAX_M * px) - 10, C_BLUE, C_BLACK, 1)
+        tft.text("L", 2, cy - 4, C_BLUE, C_BLACK, 1)
+        tft.text("R", TFT_W - 10, cy - 4, C_BLUE, C_BLACK, 1)
+        tft.text("REAR", cx - 14, cy + int(RADAR_MAX_M * px) + 4, C_BLUE, C_BLACK, 1)
+        tft.fill(cx - 3, cy - 3, 6, 6, C_WHITE)
+
+    def radar_draw(pts):
+        """Erase the previous points, draw the new ones. Only a few dozen 3x3 blocks, never a full repaint."""
+        for x, y in last_pts:
+            tft.fill(x - 1, y - 1, 3, 3, C_BLACK)
+        for x, y in pts:
+            tft.fill(x - 1, y - 1, 3, 3, C_RED)
 
     try:
       while True:
@@ -348,7 +760,6 @@ def main():
         leds["L"].value(led_on(levels[POS_ID["L"]], now))     # by side, not by peripheral id
         leds["R"].value(led_on(levels[POS_ID["R"]], now))
         leds["S"].value(led_on(overall, now))         # status LED also covers the rear sensor
-        buzzer.duty_u16(BUZZER_VOLUME if buzzer_on(overall, now) else 0)
 
         # ---- app input: drained every cycle so it can never fill the USB receive buffer ----
         if stdin_poll is not None:
@@ -359,11 +770,20 @@ def main():
                 if ch == "\n" or ch == "\r":
                     body = checksum_body(stdin_buf)
                     stdin_buf = ""
-                    cmd = parse_test_command(body) if body else None
+                    cmd = parse_command(body) if body else None
                     if cmd:
-                        test_chan, test_on = cmd
-                        test_until = time.ticks_add(now, TEST_HOLD_MS)
-                elif len(stdin_buf) < 64:
+                        if cmd[0] == "test":
+                            test_chan, test_on = cmd[1], cmd[2]
+                            test_until = time.ticks_add(now, TEST_HOLD_MS)
+                        elif cmd[0] == "page":
+                            forced_page = None if cmd[1] < 0 else cmd[1]
+                        elif cmd[0] == "state":
+                            # DISPLAY ONLY. Nothing below ever reads `host` to decide a lamp, an LED or a
+                            # level: those come from this Pico own TF-Luna readings.
+                            host, host_ms = cmd[1], now
+                        elif cmd[0] == "radar":
+                            radar, radar_ms = (cmd[1], cmd[2]), now
+                elif len(stdin_buf) < STDIN_MAX:
                     stdin_buf += ch
                 else:
                     stdin_buf = ""                       # overlong junk: drop it, keep reading
@@ -380,6 +800,54 @@ def main():
         for name, _pin in LAMP_PINS:
             if lamps[name] is not None:
                 lamps[name].value(1 if chans[name] else 0)
+
+        # ---- display ----------------------------------------------------------------------------
+        # Bounded work: at most one refresh every LCD_PERIOD_MS, and within that only the fields whose text
+        # or colour changed. A page change repaints; a routine refresh touches a few short strings. The
+        # sensor UARTs have a 512-byte receive buffer, about 560 ms of frames at 20 Hz, so a refresh cannot
+        # cost a reading. Every call goes through tft.guard, which counts an error instead of raising.
+        if tft is not None and tft.ok and time.ticks_diff(now, next_lcd) >= 0:
+            next_lcd = time.ticks_add(now, LCD_PERIOD_MS)
+            if forced_page is None and time.ticks_diff(now, next_rotate) >= 0:
+                next_rotate = time.ticks_add(now, LCD_ROTATE_MS)
+                auto_index += 1                      # there is no touchscreen: pages rotate on a timer
+            page = page_select(forced_page, auto_index, overall)
+            rd, fr = {}, {}
+            for s_ in SENSORS:
+                prs = parsers[s_[0]]
+                rd[s_[2]] = prs.reading(now, time.ticks_diff)
+                fr[s_[2]] = (prs.frames_ok, prs.frames_bad)
+            lcd_state = {
+                "fw": FW_VERSION, "readings": rd, "frames": fr, "overall": overall,
+                "levels": {q: levels[POS_ID[q]] for q in ("L", "R", "B")},
+                "host": host, "radar": radar,
+                "host_age_ms": None if host_ms is None else time.ticks_diff(now, host_ms),
+                "radar_age_ms": None if radar_ms is None else time.ticks_diff(now, radar_ms),
+                "uptime_ms": time.ticks_diff(now, t0), "lamp_enabled": OUTPUTS_ENABLED,
+                "lcd_frames": tft.frames, "lcd_errors": tft.errors, "mem_free": gc.mem_free(),
+            }
+            if page != static_page:
+                tft.guard(tft.fill, 0, 0, TFT_W, TFT_H, C_BLACK)
+                drawn, widest, last_pts = {}, {}, []
+                if LCD_PAGES[page] == "RADAR":
+                    tft.guard(radar_static)
+                static_page = page
+            for key, fx, fy, fscale, txt, col in page_fields(page, lcd_state):
+                w = widest.get(key, 0)
+                if len(txt) > w:
+                    widest[key] = w = len(txt)
+                padded = txt + " " * (w - len(txt))   # trailing spaces erase a value that got shorter
+                if drawn.get(key) != (padded, col):
+                    if tft.guard(tft.text, padded, fx, fy, col, C_BLACK, fscale):
+                        drawn[key] = (padded, col)
+            if LCD_PAGES[page] == "RADAR":
+                rfresh = (radar is not None and radar_ms is not None
+                          and time.ticks_diff(now, radar_ms) <= RAD_STALE_MS)
+                pts = radar_points(radar[0], radar[1], TFT_W // 2, 150,
+                                   (TFT_W // 2 - 10) / RADAR_MAX_M) if rfresh else []
+                if tft.guard(radar_draw, pts):
+                    last_pts = pts
+            tft.frames += 1
 
         if time.ticks_diff(now, next_out) >= 0:
             next_out = time.ticks_add(now, PERIOD_MS)
@@ -398,18 +866,26 @@ def main():
             print(line("IND,%s,%d,%s,%d,%d" % (plan["left"][0], 1 if chans.get("left_" + plan["left"][0].lower()) else 0,
                                                plan["right"][0], 1 if chans.get("right_" + plan["right"][0].lower()) else 0,
                                                1 if OUTPUTS_ENABLED else 0)))
+            # display state, so the app can show whether the panel is actually being drawn
+            print(line("LCD,%s,%d,%d,%d,%s" % (
+                LCD_PAGES[page] if tft is not None else "NONE",
+                1 if (tft is not None and tft.ok) else 0,
+                tft.frames if tft is not None else 0,
+                tft.errors if tft is not None else 0,
+                (tft.last_error if tft is not None else "no display") or "-")))
         if time.ticks_diff(now, next_boot) >= 0:
             next_boot = time.ticks_add(now, BOOT_MS)
             print(boot_line())
         time.sleep_ms(1)
     finally:
-        # SAFE SHUTDOWN STATE: every lamp, LED and the buzzer off, whatever stopped the loop.
+        # SAFE SHUTDOWN STATE: every lamp and LED off and the backlight down, whatever stopped the loop.
         for _name, _pin in LAMP_PINS:
             if lamps.get(_name) is not None:
                 lamps[_name].value(0)
         for _k in leds:
             leds[_k].value(0)
-        buzzer.duty_u16(0)
+        if tft is not None:
+            tft.off()
 
 
 if __name__ == "__main__":

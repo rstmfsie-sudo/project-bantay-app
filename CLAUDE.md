@@ -85,3 +85,16 @@ Only then report the change as done.
   is still unmeasured, so the electrical check stays PENDING.
 - Backup of the 1.2 state (app data, models, firmware, bench reference):
   `..\bantay-backup-2026-11-29-v1.2\`.
+- **Pico firmware 3.0** adds the ILI9341 display and removes the buzzer. The researcher confirmed on
+  2026-11-29 that **no buzzer is wired**, so GP15 is the display backlight. Audible warnings come from the PC.
+  The Pico still ran 2.2 as of 2026-11-29: upload `firmware/pico_rangefinders/main.py` with Thonny and check
+  that the Hardware tab reports firmware 3.0. `firmware/pico_backup/` keeps 2.2 and 2.1.
+- Display pins, 40 MHz, MADCTL 0x08 and the init sequence are reproduced from the bench script and asserted by
+  tests. **Never reorder the display setup**: `SPI(1, ...)` before UART1 (SPI1 RX can take GP8 = UART1 TX, the
+  LEFT sensor) and the control pins after `SPI(1, ...)` (SPI1 default RX is GP12 = RESET).
+- Three host-to-Pico commands are display-only and can never change a lamp, an LED or a level: `$PAGE`, `$ST`
+  and `$RAD`. The Pico computes warnings from its own TF-Luna readings so they survive the PC being unplugged.
+- The Pico has no LiDAR. Its radar page draws only `$RAD` sectors the app sends (36 sectors, 10°, 2 Hz) and
+  says NO HOST DATA when none is fresh. A sector with no return is 0 and nothing is drawn there.
+- The display is NOT verified: the combined 3.0 firmware has never run on the Pico. Panel current, backlight
+  current and the 3.3 V headroom with all sensors and lamps drawing are all **unmeasured**.

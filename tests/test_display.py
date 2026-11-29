@@ -1,0 +1,401 @@
+"""The ILI9341 display: firmware page logic, radar geometry, host commands, and the app side of the feed.
+
+SOFTWARE TESTS. No display is attached and no SPI byte is written: `main()` is never run, only the pure
+functions beside it. The pins, the 40 MHz speed, MADCTL 0x08 and the init sequence are checked against
+`firmware/bench/bantay_tft_lamp_test.py`, the bench script the researcher ran successfully, so that an
+integration can be shown not to have drifted from the hardware that actually worked.
+
+**NO PHYSICAL TEST OF THE COMBINED FIRMWARE HAS BEEN PERFORMED.** Nothing in this file is evidence that the
+panel draws anything; it is evidence that the logic driving it is self-consistent and honest.
+"""
+import importlib.util
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _load(path, name):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)          # there is no `machine` module on a PC: main() is never called
+    return mod
+
+
+@pytest.fixture(scope="module")
+def fw():
+    return _load(ROOT / "firmware" / "pico_rangefinders" / "main.py", "bantay_fw_display")
+
+
+@pytest.fixture(scope="module")
+def bench():
+    return (ROOT / "firmware" / "bench" / "bantay_tft_lamp_test.py").read_text(encoding="utf-8")
+
+
+def st(**kw):
+    base = {"fw": "3.0", "readings": {"L": (120, 200, "OK"), "R": (-1, -1, "STALE"), "B": (300, 150, "OK")},
+            "levels": {"L": 2, "R": 0, "B": 1}, "overall": 2, "host": None, "host_age_ms": None,
+            "radar": None, "radar_age_ms": None, "uptime_ms": 12345, "frames": {"L": (10, 0), "R": (0, 3)},
+            "lamp_enabled": True, "lcd_frames": 7, "lcd_errors": 0, "mem_free": 120 * 1024}
+    base.update(kw)
+    return base
+
+
+def texts(fields):
+    return [f[4] for f in fields]
+
+
+# --------------------------------------------------------- it must not drift from the hardware that worked
+def test_the_display_pins_match_the_bench_script_exactly(fw, bench):
+    assert (fw.TFT_SCK, fw.TFT_MOSI, fw.TFT_RST, fw.TFT_DC, fw.TFT_CS, fw.TFT_BL) == (10, 11, 12, 13, 14, 15)
+    assert "sck=Pin(10), mosi=Pin(11)" in bench
+    for n, pin in (("rst", 12), ("dc", 13), ("cs", 14), ("bl", 15)):
+        assert "%s = Pin(%d," % (n, pin) in bench
+
+
+def test_the_bus_settings_match_the_bench_script(fw, bench):
+    assert fw.TFT_SPI_HZ == 40_000_000 and "baudrate=40_000_000" in bench
+    assert fw.TFT_MADCTL == 0x08 and "cmd(0x36, [0x08])" in bench
+    assert (fw.TFT_W, fw.TFT_H) == (240, 320) and "W, H = 240, 320" in bench
+
+
+def test_the_bench_script_creates_spi_before_the_control_pins(bench):
+    """SPI1's default RX pin is GP12, the display RESET, so the order is load-bearing."""
+    assert bench.index("SPI(1,") < bench.index("rst = Pin(12")
+
+
+def test_the_firmware_creates_spi_before_the_sensor_uarts(fw):
+    """SPI1 RX can land on GP8, which is UART1 TX for the LEFT TF-Luna. Build the display bus first."""
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    body = src[src.index("def main():"):]
+    assert body.index("tft = Tft()") < body.index("HwUart(1, 8, 9)")
+
+
+def test_the_firmware_init_sequence_matches_the_bench_script(fw):
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    init = src[src.index("        def init(self):"):src.index("        def guard(self")]
+    for cmd in ("0x01", "0x11", "0x3A, [0x55]", "0x36, [TFT_MADCTL]", "0x29"):
+        assert cmd in init, cmd
+    assert init.index("0x29") < init.index("self.bl(1)"), "backlight comes last, after display-on"
+
+
+def test_the_backlight_is_low_until_the_panel_is_initialised(fw):
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    assert "self.bl = Pin(TFT_BL, Pin.OUT, value=0)" in src, "a half-drawn screen must never be shown"
+
+
+def test_the_buzzer_is_gone_so_gp15_belongs_to_the_backlight(fw):
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    code = re.sub(r"^\s*#.*$", "", src, flags=re.M)
+    assert "PWM" not in code and "buzzer" not in code
+    assert not hasattr(fw, "buzzer_on")
+
+
+def test_the_sensor_logic_is_untouched_by_the_display_work(fw):
+    """The display must not have cost a single byte of the tested measurement path."""
+    old = _load(ROOT / "firmware" / "pico_backup" / "main_v2.2_2026-11-29.py", "bantay_fw_v22")
+    assert (fw.SENSORS, fw.POS_ID, fw.LAMP_PINS, fw.IND_BLINK_MS) == \
+           (old.SENSORS, old.POS_ID, old.LAMP_PINS, old.IND_BLINK_MS)
+    assert (fw.DANGER_CM, fw.WARNING_CM, fw.CAUTION_CM) == (old.DANGER_CM, old.WARNING_CM, old.CAUTION_CM)
+    assert (fw.STALE_MS, fw.PERIOD_MS, fw.FRAME_LEN) == (old.STALE_MS, old.PERIOD_MS, old.FRAME_LEN)
+    for lvl in range(4):
+        for ms in (0, 60, 125, 260, 510, 1010):
+            assert fw.lamp_plan(lvl, lvl, lvl, True, True, True, ms) == \
+                   old.lamp_plan(lvl, lvl, lvl, True, True, True, ms)
+
+
+# --------------------------------------------------------- page selection
+def test_a_page_the_app_asked_for_wins(fw):
+    assert fw.page_select(3, 0, 0) == 3
+
+
+def test_pages_rotate_while_nothing_is_wrong(fw):
+    seen = {fw.page_select(None, i, 0) for i in range(8)}
+    assert seen == {0, 1, 2, 3}, "there is no touchscreen, so every page must come round on its own"
+
+
+def test_a_warning_holds_the_numbers_on_screen_instead_of_rotating_away(fw):
+    prox = fw.LCD_PAGES.index("PROXIMITY")
+    for i in range(8):
+        assert fw.page_select(None, i, 2) == prox
+        assert fw.page_select(None, i, 3) == prox
+
+
+def test_an_out_of_range_page_request_falls_back_to_rotation(fw):
+    assert fw.page_select(9, 1, 0) == 1 and fw.page_select(-1, 1, 0) == 1
+
+
+# --------------------------------------------------------- honest text
+@pytest.mark.parametrize("status", ["STALE", "WEAK", "NODATA", "BADFRAMES"])
+def test_a_distance_is_printed_only_when_the_sensor_reported_one(fw, status):
+    assert fw.dist_text(120, status) == "--.--"
+
+
+def test_a_negative_distance_is_never_printed_as_a_number(fw):
+    assert fw.dist_text(-1, "OK") == "--.--" and fw.dist_text(None, "OK") == "--.--"
+
+
+def test_a_good_reading_is_printed_in_metres(fw):
+    assert fw.dist_text(123, "OK") == "1.23"
+
+
+def test_an_age_that_never_arrived_is_absent_not_zero(fw):
+    assert fw.age_text(None) == "ABSENT"
+    assert fw.age_text(250) == "250ms" and fw.age_text(1500) == "1.5s"
+
+
+def test_without_the_pc_the_display_says_so_instead_of_guessing(fw):
+    left, lidar, objs = fw.host_fields(None, None)
+    assert left[0] == "HOST: ABSENT" and lidar[0] == "LIDAR: ?" and objs[0] == "OBJECTS: ?"
+
+
+def test_a_stale_host_message_is_not_treated_as_live(fw):
+    host = {"lidar": 1, "objects": 4, "risk": "SAFE", "source": "serial"}
+    assert fw.host_fields(host, fw.HOST_STALE_MS + 1)[0][0] == "HOST: ABSENT"
+    assert fw.host_fields(host, 100)[0][0] == "HOST: LIVE"
+
+
+def test_the_main_page_shows_a_sensor_without_data_as_dashes_not_as_safe(fw):
+    f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(0, st())}
+    assert f["m_R"][0] == "R --.--m" and f["w_R"][0] == "----"
+    assert f["w_R"][1] == fw.C_GREY, "no reading must not be drawn in the SAFE colour"
+
+
+def test_the_proximity_page_names_the_sides_in_full(fw):
+    t = texts(fw.page_fields(fw.LCD_PAGES.index("PROXIMITY"), st()))
+    assert "LEFT" in t and "RIGHT" in t and "REAR" in t
+    assert "STALE" in t, "the reason is shown, not hidden behind a dash"
+
+
+def test_the_status_page_says_the_levels_are_the_picos_own_thresholds(fw):
+    t = " ".join(texts(fw.page_fields(fw.LCD_PAGES.index("STATUS"), st())))
+    assert "Pico thresholds 50/100/200 cm" in t and "not the app levels" in t
+
+
+def test_the_status_page_reports_bad_frames_rather_than_only_good_ones(fw):
+    f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(fw.LCD_PAGES.index("STATUS"), st())}
+    assert f["f_R"][0] == "R 0/3" and f["f_R"][1] == fw.C_YELLOW
+
+
+def test_a_long_running_frame_counter_still_fits_the_panel(fw):
+    """frames_ok reaches seven digits in under a day at 20 Hz."""
+    assert fw.short_count(999) == "999"
+    assert fw.short_count(45678) == "45k"
+    assert fw.short_count(2500000) == "2.5M"
+
+
+def test_the_radar_page_says_it_has_no_lidar_of_its_own_when_nothing_arrived(fw):
+    t = texts(fw.page_fields(fw.LCD_PAGES.index("RADAR"), st()))
+    assert "NO HOST DATA" in t and "the Pico has no LiDAR of its own" in t
+
+
+def test_a_stale_radar_frame_is_not_drawn_as_current(fw):
+    s = st(radar=(10.0, [10] * 36), radar_age_ms=fw.RAD_STALE_MS + 1)
+    assert "NO HOST DATA" in texts(fw.page_fields(fw.LCD_PAGES.index("RADAR"), s))
+
+
+def test_a_fresh_radar_frame_states_its_own_coarseness(fw):
+    s = st(radar=(10.0, [10] * 36), radar_age_ms=100)
+    assert "10 deg sectors" in texts(fw.page_fields(fw.LCD_PAGES.index("RADAR"), s))
+
+
+def test_every_field_fits_the_240_pixel_panel(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        s = st(host={"lidar": 2, "objects": 999, "risk": "CRITICAL", "source": "simulation"},
+               host_age_ms=10, radar=(10.0, [60] * 36), radar_age_ms=10,
+               frames={"L": (999999, 999999), "R": (999999, 999999), "B": (999999, 999999)})
+        for key, x, _y, scale, text, _c in fw.page_fields(page, s):
+            assert x + len(text) * 8 * scale <= fw.TFT_W, (fw.LCD_PAGES[page], key, text)
+
+
+def test_every_field_fits_the_320_pixel_height(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        for key, _x, y, scale, _t, _c in fw.page_fields(page, st()):
+            assert y + 8 * scale <= fw.TFT_H, (fw.LCD_PAGES[page], key)
+
+
+def test_field_keys_are_unique_so_the_dirty_region_cache_cannot_collide(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        keys = [f[0] for f in fw.page_fields(page, st())]
+        assert len(keys) == len(set(keys)), fw.LCD_PAGES[page]
+
+
+def test_the_colours_agree_with_the_apps_indicator_colours(fw):
+    """A lamp and the screen must never disagree about what a level looks like."""
+    from backend import indicators as ind
+    names = {fw.C_GREEN: ind.GREEN, fw.C_YELLOW: ind.YELLOW, fw.C_RED: ind.RED}
+    for level in range(4):
+        assert names[fw.LEVEL_COLOR_565[level]] == ind.LEVEL_COLOR[level]
+
+
+# --------------------------------------------------------- radar geometry
+def test_forward_points_up_the_screen(fw):
+    pts = fw.radar_points(90.0, [20, 0, 0, 0], 120, 160, 20.0)
+    assert pts == [(120, 120)]
+
+
+def test_vehicle_left_is_screen_left_and_right_is_screen_right(fw):
+    left = fw.radar_points(90.0, [0, 10, 0, 0], 120, 160, 20.0)
+    right = fw.radar_points(90.0, [0, 0, 0, 10], 120, 160, 20.0)
+    assert left[0][0] < 120 and right[0][0] > 120
+    assert left[0][1] == right[0][1] == 160
+
+
+def test_the_rear_sector_is_drawn_below_the_centre(fw):
+    assert fw.radar_points(90.0, [0, 0, 10, 0], 120, 160, 20.0)[0][1] > 160
+
+
+def test_a_sector_with_no_return_is_dropped_not_drawn_at_the_origin(fw):
+    assert fw.radar_points(10.0, [0] * 36, 120, 160, 20.0) == []
+
+
+def test_a_point_beyond_the_pages_outer_edge_is_not_squashed_onto_it(fw):
+    far = int(round((fw.RADAR_MAX_M + 1) * 10))
+    assert fw.radar_points(90.0, [far, 0, 0, 0], 120, 160, 20.0) == []
+
+
+def test_the_number_of_points_never_exceeds_the_sectors_sent(fw):
+    pts = fw.radar_points(10.0, [15] * 36, 120, 160, 20.0)
+    assert len(pts) == 36
+
+
+# --------------------------------------------------------- commands from the app
+def test_a_page_command_is_decoded_and_minus_one_means_rotate(fw):
+    assert fw.parse_command("PAGE,2") == ("page", 2)
+    assert fw.parse_command("PAGE,-1") == ("page", -1)
+
+
+def test_a_page_out_of_range_is_rejected(fw):
+    assert fw.parse_command("PAGE,4") is None and fw.parse_command("PAGE,x") is None
+    assert fw.parse_command("PAGE") is None
+
+
+def test_a_state_command_is_decoded(fw):
+    assert fw.parse_command("ST,1,3,DANGER,serial") == \
+        ("state", {"lidar": 1, "objects": 3, "risk": "DANGER", "source": "serial"})
+
+
+def test_a_malformed_state_command_is_ignored(fw):
+    assert fw.parse_command("ST,9,3,DANGER,serial") is None       # lidar must be 0, 1 or 2
+    assert fw.parse_command("ST,1,-2,DANGER,serial") is None      # a negative object count is nonsense
+    assert fw.parse_command("ST,1,3,DANGER") is None
+
+
+def test_a_radar_command_is_decoded_into_metres_worth_of_decimetres(fw):
+    assert fw.parse_command("RAD,100,0,12,25") == ("radar", 10.0, [0, 12, 25])
+
+
+def test_a_radar_command_longer_than_the_limit_is_rejected_not_truncated(fw):
+    body = "RAD,10," + ",".join(["5"] * (fw.RAD_MAX_SECTORS + 1))
+    assert fw.parse_command(body) is None
+
+
+def test_a_radar_command_with_a_negative_range_is_rejected(fw):
+    assert fw.parse_command("RAD,100,5,-3") is None
+    assert fw.parse_command("RAD,0,5,5") is None
+
+
+def test_the_test_command_still_works_exactly_as_in_2_2(fw):
+    assert fw.parse_command("TEST,left_red,1") == ("test", "left_red", True)
+    assert fw.parse_command("TEST,all,0") == ("test", "all", False)
+    assert fw.parse_command("TEST,left_blue,1") is None
+
+
+def test_anything_else_the_app_sends_is_ignored(fw):
+    for body in ("", "HELLO", "TFL,1,2,3", "PAGEX,1", "RESET"):
+        assert fw.parse_command(body) is None
+
+
+def test_a_command_still_needs_a_valid_checksum(fw):
+    assert fw.checksum_body(fw.line("PAGE,2")) == "PAGE,2"
+    assert fw.checksum_body("$PAGE,2*00") == ""
+
+
+def test_the_input_buffer_is_long_enough_for_the_longest_radar_line(fw):
+    body = "RAD,100," + ",".join(["55"] * 36)
+    assert len(fw.line(body)) <= fw.STDIN_MAX
+
+
+# --------------------------------------------------------- the host side of the feed
+def test_the_app_refuses_to_write_display_commands_to_old_firmware():
+    from backend.rangefinders import RangefinderLink
+    from backend.config import DEFAULTS
+    lk = RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "2.2"
+    assert lk.send_state(1, 0, "SAFE", "serial") is False, "quiet feeds fail silently, never raise"
+    assert lk.send_radar(10.0, [0] * 36) is False
+    with pytest.raises(RuntimeError, match="3.0"):
+        lk.send_page(1)
+
+
+def test_the_app_still_writes_the_indicator_test_to_2_2():
+    from backend.rangefinders import RangefinderLink
+    from backend.config import DEFAULTS
+    lk = RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "2.2"
+    with pytest.raises(RuntimeError, match="not connected"):
+        lk.send_command("TEST,left_red,1")       # version accepted; it is the missing port that stops it
+
+
+def test_a_radar_line_the_app_builds_is_one_the_firmware_accepts(fw):
+    """The two sides of the protocol are written in different languages; this pins them together."""
+    import backend.rangefinders as rfmod
+    sent = {}
+
+    class FakeSer:
+        def write(self, b):
+            sent["raw"] = b.decode()
+
+    from backend.config import DEFAULTS
+    lk = rfmod.RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "3.0"
+    lk._ser = FakeSer()
+    assert lk.send_radar(10.0, [0, 12, 255]) is True
+    body = fw.checksum_body(sent["raw"])
+    assert body, "the firmware must accept the checksum the app wrote"
+    assert fw.parse_command(body) == ("radar", 10.0, [0, 12, 255])
+
+
+def test_a_state_line_the_app_builds_is_one_the_firmware_accepts(fw):
+    import backend.rangefinders as rfmod
+    from backend.config import DEFAULTS
+    sent = {}
+
+    class FakeSer:
+        def write(self, b):
+            sent["raw"] = b.decode()
+
+    lk = rfmod.RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "3.0"
+    lk._ser = FakeSer()
+    assert lk.send_state(2, 5, "CRITICAL", "simulation") is True
+    got = fw.parse_command(fw.checksum_body(sent["raw"]))
+    assert got[0] == "state" and got[1]["lidar"] == 2 and got[1]["objects"] == 5
+    assert got[1]["risk"] == "CRITICAL" and got[1]["source"] == "simulation"
+
+
+def test_a_comma_in_a_risk_word_cannot_break_the_protocol(fw):
+    import backend.rangefinders as rfmod
+    from backend.config import DEFAULTS
+    sent = {}
+
+    class FakeSer:
+        def write(self, b):
+            sent["raw"] = b.decode()
+
+    lk = rfmod.RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "3.0"
+    lk._ser = FakeSer()
+    lk.send_state(1, 0, "A,B", "x,y")
+    assert fw.parse_command(fw.checksum_body(sent["raw"]))[0] == "state"
+
+
+def test_the_app_decodes_the_firmwares_display_report():
+    from backend.rangefinders import parse_line
+    import importlib.util
+    m = _load(ROOT / "firmware" / "pico_rangefinders" / "main.py", "bantay_fw_lcdline")
+    raw = m.line("LCD,RADAR,1,42,0,-")
+    got = parse_line(raw)
+    assert got == {"type": "LCD", "page": "RADAR", "ok": True, "frames": 42, "errors": 0, "error": "-"}

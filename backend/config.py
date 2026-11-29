@@ -101,6 +101,14 @@ DEFAULTS = {
     # check. The TF-Luna's field of view is about 2 degrees; widening this lets a neighbouring object answer
     # for the target.
     "cross_beam_halfwidth_deg": 2.0,
+    # ---- 2.4" ILI9341 display on the Pico (firmware 3.0 and later) ----
+    # The Pico has no LiDAR of its own, so the radar page can only show real points if the app sends them.
+    # Each frame is one nearest range per angular sector; the link is 115200 baud and already carries the
+    # sensor stream, so the rate and the sector count are deliberately modest. 0 Hz stops the radar feed.
+    "lcd_enabled": True,
+    "lcd_radar_hz": 2.0,
+    "lcd_radar_sectors": 36,       # 10 degrees per sector; the display says so, so nobody reads it as finer
+    "lcd_page": -1,                # -1 = let the firmware rotate pages; 0 MAIN, 1 RADAR, 2 PROXIMITY, 3 STATUS
     # freshness thresholds (backend/timing.py). CURRENT is about three TF-Luna samples at 20 Hz; past
     # fresh_stale_s a reading is no longer shown as the situation now. fresh_stale_s keeps the 0.5 s that
     # 1.0 to 1.2 used, so this release does not quietly change which readings count as live.

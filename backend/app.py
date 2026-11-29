@@ -484,6 +484,29 @@ def benchmark(cycles: int = 200):
     return engine.benchmark(cycles)
 
 
+class DisplayPage(BaseModel):
+    page: int = -1
+
+
+@app.get("/api/display")
+def display_state():
+    """What the app may honestly say about the ILI9341 panel on the Pico."""
+    return engine.display_state()
+
+
+@app.post("/api/display/page")
+def display_page(b: DisplayPage):
+    """Choose a display page, or -1 for automatic rotation. There is no touchscreen on the panel."""
+    if b.page < -1 or b.page > 3:
+        raise HTTPException(400, "page must be -1 (automatic) or 0-3")
+    engine.cfg.update({"lcd_page": int(b.page)})
+    try:
+        sent = engine.rf.send_page(int(b.page))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    return {**engine.display_state(), "sent": sent}
+
+
 @app.get("/api/diagnostics")
 def diagnostics():
     """Why two sensors disagree: every clock, timestamp, freshness state, coordinate frame and per-side

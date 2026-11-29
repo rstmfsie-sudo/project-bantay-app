@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import queue
 import threading
 import time
@@ -79,6 +80,8 @@ class Engine:
         self.sim = SimulationThread(self)
         self.driver = LidarDriver(self.cfg.get, self.on_scan)
         self.rf = RangefinderLink(self.cfg.get)
+        # display feed bookkeeping: when each kind of line was last written to the Pico
+        self._lcd_state_t, self._lcd_radar_t, self._lcd_page_sent = 0.0, 0.0, None
         self.alerts = AlertState()
         self.alert = {"L": 0, "R": 0, "S": 0, "reasons": [], "monitor": None,
                       "level": 0, "label": "SAFE", "sides": {}, "audio": {"play_seq": 0}}
@@ -214,6 +217,104 @@ class Engine:
     NO_INTENSITY = [i for i, n in enumerate(ML_FEATURES) if n != "mean_intensity"]   # the twin does not model intensity
 
     # ------------------------------------------------------------ benchmark
+    # ------------------------------------------------------------ the Pico's display
+    def radar_sectors(self, frame, cfg, now, sectors=None):
+        """Nearest foreground range per angular sector, in DECIMETRES, for the Pico's radar page.
+
+        Bearings are vehicle-frame and counter-clockwise: forward 0, left +90, right -90, rear 180, the
+        convention the firmware's radar_points() draws in. A sector with no measured return is sent as 0 and
+        the firmware draws nothing there; nothing is interpolated and nothing is carried over from a
+        neighbouring sector. Returns (step_deg, [dm, ...]), or None when the LiDAR data is not fresh - in
+        which case nothing is sent at all and the display says NO HOST DATA.
+        """
+        pts = self.fresh_points(frame, now)
+        if pts is None:
+            return None
+        n = max(8, min(int(sectors or cfg["lcd_radar_sectors"]), 180))
+        step = 360.0 / n
+        best = [0.0] * n
+        for x, y, k in pts:
+            if k < 1:                       # foreground only, as on screen: parked surroundings are not news
+                continue
+            vx, vy = vehicle.to_vehicle(x, y, cfg)
+            r = math.hypot(vx, vy)
+            if r <= 0.05 or r > cfg["range_max_m"]:
+                continue
+            i = int((math.degrees(math.atan2(vy, vx)) % 360.0) / step) % n
+            if best[i] == 0.0 or r < best[i]:
+                best[i] = r
+        return step, [int(round(v * 10)) for v in best]
+
+    def _push_display(self, cfg, a, now):
+        """Feed the Pico's display. Best-effort and silent by design.
+
+        Every write here is `quiet`, so an absent Pico, an old firmware or a closed port returns False
+        instead of raising. The display is the last thing in the system that may be allowed to disturb
+        measurement, and none of this can change a lamp, an LED or a level: the firmware computes those from
+        its own TF-Luna readings.
+        """
+        if not cfg["lcd_enabled"] or self.rf.firmware_tuple() < (3, 0):
+            return
+        want_page = int(cfg["lcd_page"])
+        if want_page != self._lcd_page_sent:
+            if self.rf.send_command("PAGE,%d" % want_page, min_fw=(3, 0), kind="page", quiet=True):
+                self._lcd_page_sent = want_page
+        if now - self._lcd_state_t >= 1.0:
+            self._lcd_state_t = now
+            ls = self.driver.status
+            if ls.last_scan_t is None:
+                lidar = 0
+            elif ls.state == "scanning" and now - ls.last_scan_t <= 2:
+                lidar = 1
+            else:
+                lidar = 2
+            self.rf.send_state(lidar, len((self.frame or {}).get("tracks") or []),
+                               (a.get("risk") or {}).get("overall", "UNKNOWN"), cfg["source"])
+        hz = float(cfg["lcd_radar_hz"])
+        if hz > 0 and now - self._lcd_radar_t >= 1.0 / hz:
+            self._lcd_radar_t = now
+            rad = self.radar_sectors(self.frame, cfg, now)
+            if rad is not None:
+                self.rf.send_radar(rad[0], rad[1])
+
+    def display_state(self, cfg=None) -> dict:
+        """Everything the app may honestly say about the ILI9341 panel."""
+        cfg = cfg or self.cfg.get()
+        fw = self.rf.firmware_tuple()
+        rep = self.rf.status.display
+        return {
+            "implemented": True,
+            "controller": "ILI9341",
+            "size": "240x320, 2.4 inch, portrait",
+            "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0x08 (portrait, BGR)" % 40.0,
+            "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",
+                     "DC": "GP13 (pin 17)", "CS": "GP14 (pin 19)", "LED": "GP15 (pin 20)",
+                     "VCC": "3V3(OUT) pin 36", "GND": "pin 18"},
+            "touch": "not connected, so the firmware offers no touch controls",
+            "pages": ["MAIN", "RADAR", "PROXIMITY", "STATUS"],
+            "page_setting": int(cfg["lcd_page"]),
+            "enabled": bool(cfg["lcd_enabled"]),
+            "radar_hz": cfg["lcd_radar_hz"], "radar_sectors": cfg["lcd_radar_sectors"],
+            "radar_resolution_deg": round(360.0 / max(1, int(cfg["lcd_radar_sectors"])), 1),
+            "firmware_required": "3.0",
+            "firmware_reported": self.rf.status.firmware,
+            "firmware_ok": fw >= (3, 0),
+            # What the FIRMWARE says about its own panel. It is not proof that anything is visible on it.
+            "reported": rep,
+            "sent": {k: {"lines": v[0], "last_t": v[1]} for k, v in self.rf.status.sent.items()},
+            "bench_verified": ("The pins, the 40 MHz speed, MADCTL 0x08 and the init sequence come from "
+                               "firmware/bench/bantay_tft_lamp_test.py, which the researcher ran "
+                               "successfully on this display."),
+            "verified": False,
+            "verification": ("PENDING: the combined 3.0 firmware has not yet been run on the Pico. Upload "
+                             "firmware/pico_rangefinders/main.py with Thonny and check that this card "
+                             "reports firmware 3.0 and a drawing panel."),
+            "note": ("The Pico has no LiDAR, so the radar page shows only what the app sends it. Without a "
+                     "fresh frame it says NO HOST DATA and draws nothing."),
+            "buzzer": ("removed in firmware 3.0: GP15 is the display backlight. The researcher confirmed on "
+                       "2026-11-29 that no buzzer is wired. Audible warnings come from this app."),
+        }
+
     def diagnostics(self) -> dict:
         """Everything needed to see WHY two sensors disagree, with nothing reconciled for presentation.
 
@@ -601,7 +702,11 @@ class Engine:
     def _alert_loop(self):
         """Vehicle monitoring at 10 Hz, independent of the UI and of the optimization profile. Must never
         stop: an exception is logged and the next cycle runs.
-        (The Pico drives its own LEDs/buzzer from its own sensors; the app never writes to it.)"""
+
+        The Pico drives its own LEDs and indicator lamps from its own sensors, so warnings survive the PC
+        being unplugged. What the app writes back is display data only, and it is written best-effort: see
+        _push_display.
+        """
         while True:
             time.sleep(0.1)
             try:
@@ -613,6 +718,10 @@ class Engine:
                 if a["S"] != self.alert["S"]:
                     self.db.add_alert(now, a)
                 self.alert = a
+                try:
+                    self._push_display(cfg, a, now)
+                except Exception:               # the screen is never allowed to break monitoring
+                    log.debug("display feed failed", exc_info=True)
             except Exception:
                 log.exception("vehicle monitoring cycle failed")
                 time.sleep(1)
@@ -970,14 +1079,10 @@ class Engine:
             "traffic_mode": cfg["traffic_mode"],
             "indicators": self.indicator_state(cfg),
             "motion_model": self.motion_model_state(),
-            # The TFT SPI display is a PLANNED component. No driver exists and nothing in the app depends
-            # on it; these pins are documentation of the intended wiring only, not evidence of a connection.
-            "tft": {"status": "PLANNED / NOT FUNCTIONAL", "implementation": "PENDING HARDWARE VERIFICATION",
-                    "controller": "not identified", "verified": False,
-                    "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",
-                             "DC": "GP13 (pin 17)", "CS": "GP14 (pin 19)", "LED": "GP15 (pin 20)"},
-                    "conflict": "GP15 is driven as the buzzer by Pico firmware v2; the TFT backlight pin "
-                                "must be moved or the buzzer reassigned before any TFT work."},
+            # The ILI9341 display is implemented in Pico firmware 3.0 from a bench run the researcher
+            # performed. The COMBINED firmware has not yet run on the Pico, so `verified` stays False.
+            "tft": {"status": "IMPLEMENTED IN FIRMWARE 3.0", "implementation": "AWAITING UPLOAD TO THE PICO",
+                    **self.display_state(cfg)},
             "replay": self.replay.state(),
             "ports": ports,
             "processing": {"ms": self.proc_ms, "dropped_scans": self.dropped, "queue": self.q.qsize()},

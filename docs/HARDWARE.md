@@ -89,7 +89,9 @@ still depends on covering the side you believe you covered.
 - Sensor 2 (UART1, now called Left): 25/25 readings, 3.94 to 3.98 m, amplitude about 980.
 - Sensor 3 (I2C, Rear): 25/25 readings, 32 to 41 cm.
 
-The firmware also uses LEDs on GP18 (left) / GP19 (right) / GP20 (status) and a buzzer on GP15.
+The firmware also uses LEDs on GP18 (left) / GP19 (right) / GP20 (status). GP15 was a buzzer pin through
+firmware 2.x; from 3.0 it is the display backlight, because the researcher confirmed on 2026-11-29 that
+no buzzer is wired to it. Audible warnings are produced by the PC app.
 
 ### TF-Luna facts
 - **Verified on the Benewake product page:** interfaces UART / I/O / I2C, range 0.2 to 8 m,
@@ -109,11 +111,19 @@ The firmware also uses LEDs on GP18 (left) / GP19 (right) / GP20 (status) and a 
 - **Other lines:** `$DIAG,...` once per second, and `$BOOT,...` at start and every 10 s.
 - **Checksum:** NMEA-style XOR of the characters between `$` and `*`.
 - **Lamp intent:** `$IND,<left_colour>,<left_on>,<right_colour>,<right_on>,<enabled>*HH` once a second.
-- **App to Pico: one command only.** The Pico computes its own LED, buzzer and indicator levels from its own
-  distances, so it keeps warning without the PC. The single exception is `$TEST,<channel>,<0|1>*HH`, used to
-  light one indicator output for its physical test (firmware 2.2 and later, which drains its USB input every
-  cycle for exactly this reason; before 2.2 the link was read-only and unread input would have filled the
-  Pico's receive buffer and blocked Ctrl-C from reaching the REPL). An earlier draft of this document
+- **Display state:** `$LCD,<page>,<ok>,<frames>,<errors>,<err_text>*HH` once a second (firmware 3.0 and
+  later). This is what the firmware says about its own panel, not proof that anything is visible on it.
+- **App to Pico.** The Pico computes its own LED and indicator levels from its own distances, so it keeps
+  warning without the PC. What the app may write is narrow and, except for the lamp test, display-only:
+  - `$TEST,<channel>,<0|1>*HH` lights one indicator output for its physical test (firmware 2.2 and later,
+    which drains its USB input every cycle for exactly this reason; before 2.2 the link was read-only and
+    unread input would have filled the Pico's receive buffer and blocked Ctrl-C from reaching the REPL).
+  - `$PAGE,<0-3>*HH` selects a display page, `-1` returns to automatic rotation (firmware 3.0 and later).
+  - `$ST,<lidar>,<objects>,<risk>,<source>*HH` carries the few things only the PC knows (firmware 3.0+).
+  - `$RAD,<step_deg_x10>,<dm0>,<dm1>,...*HH` carries one nearest range per angular sector for the radar page,
+    in decimetres, `0` meaning no return (firmware 3.0+).
+  **None of these can change a lamp, an LED or a measured level.** The Pico ignores them for every warning
+  decision, which is what keeps the warning outputs working with the PC unplugged. An earlier draft of this document
   described an `!A,<left>,<right>,<overall>` command; no such command has ever existed.
 
 ### One shared USB connection
@@ -149,7 +159,7 @@ pin driven above its recommendation can work for a while and then degrade.
 | Right | GROUND | GND | 8 | CONNECTED (a lamp lit through it, so the return path works) |
 
 None of these pins collides with a sensor interface (UART0 GP16/17, UART1 GP8/9, I2C0 GP4/5), with the
-existing LEDs and buzzer (GP18–GP20, GP15) or with the provisional TFT map (GP10–GP15).
+existing LEDs (GP18–GP20) or with the display (GP10–GP15).
 
 ### Still worth measuring: the current
 The RP2040 datasheet recommends **no more than about 12 mA per GPIO pin**. A 22 mm indicator rated 3–6 V has
@@ -200,30 +210,80 @@ log is kept: a second copy of the same facts could disagree with the first.
 Recording a result is a separate, manual step: Hardware → *It lit* / *Fault* per channel. **Nothing else can
 set a channel to TESTED**, and the app reports the indicators as verified only when all six have been.
 
-## TFT SPI display, 240 × 320 — PLANNED / NOT FUNCTIONAL
+## 2.4-inch ILI9341 SPI display, 240 × 320 — IMPLEMENTED IN FIRMWARE 3.0, NOT YET RUN ON THE PICO
 
-**Implementation: PENDING HARDWARE VERIFICATION.** This module has never been detected, initialized or tested.
-Its display controller has not been identified, no driver exists anywhere in the project, and nothing in the
-app or the firmware depends on it. It appears in the Hardware tab only as a planned inventory item.
+**What is verified:** the researcher ran `firmware/bench/bantay_tft_lamp_test.py` on this display
+successfully. That run establishes the controller (ILI9341), the pin-out below, SPI1 at 40 MHz, MADCTL
+(`0x36`) `= 0x08` for portrait and BGR, and the initialization sequence.
 
-Provisional signal mapping from the project notes (documentation of intent, **not** evidence of a connection):
+**What is NOT verified:** the combined firmware 3.0, which drives the display *and* the three sensors *and*
+the two indicator lamps at once, has never been run on the Pico. The app reports the display as
+`verified: false` until it has been, and no screenshot or observation of the integrated firmware exists.
 
-| Signal | Pin |
+| TFT signal | Pico pin | Notes |
+|---|---|---|
+| VCC | 3V3(OUT), physical pin 36 | see the supply note below |
+| GND | physical pin 18 | |
+| CS | GP14, physical pin 19 | |
+| RESET | GP12, physical pin 16 | also a candidate SPI1 RX pin: see the ordering rules |
+| DC | GP13, physical pin 17 | |
+| SDI / MOSI | GP11, physical pin 15 | |
+| SCK | GP10, physical pin 14 | |
+| LED / backlight | GP15, physical pin 20 | HIGH = on. Was the buzzer pin in firmware 2.x |
+| SDO / MISO | not connected | the firmware never reads from the panel |
+| T_CLK, T_CS, T_DIN, T_DO, T_IRQ | not connected | **no touch support, and none is offered** |
+
+### Two ordering rules that the firmware must keep
+
+Both come from the bench reference, and both will take a sensor or the display away if broken.
+
+1. **`SPI(1, ...)` is created with no `miso=` and before UART1.** SPI1's RX can land on **GP8**, which is
+   UART1's TX for the LEFT TF-Luna. Creating the display bus after the sensor UART takes the left sensor away.
+2. **`rst`, `dc`, `cs` and `bl` are constructed after `SPI(1, ...)`.** SPI1's default RX pin is **GP12**,
+   which is the display's RESET. Constructing the control pins first lets the SPI constructor claim RESET.
+
+A test asserts both orderings against the firmware source, and asserts that the pins, the bus speed, MADCTL
+and the init sequence still match the bench script.
+
+### The four pages
+
+There is no touchscreen, so the pages rotate every 6 s. A measured level of WARNING or worse pins the
+PROXIMITY page, because rotating away from a live warning would be the one moment the screen is useless.
+The app can also select a page (`$PAGE`, or the Hardware tab).
+
+| Page | Shows |
 |---|---|
-| SCK / SPI clock | GP10 (physical pin 14) |
-| MOSI / display data | GP11 (physical pin 15) |
-| RST | GP12 (physical pin 16) |
-| DC | GP13 (physical pin 17) |
-| CS | GP14 (physical pin 19) |
-| LED / backlight | GP15 (physical pin 20) |
+| MAIN | overall state, host and LiDAR status, object count, and the three distances with their levels |
+| RADAR | a real 2-D plot of what the app sends, with range rings and the forward, left, right and rear marks |
+| PROXIMITY | one block per sensor: side, distance in large type, level, and the sensor's own status word |
+| STATUS | firmware, uptime, lamp outputs, host age, radar age, display frames and errors, free memory, per-sensor frame counts, and the Pico's own thresholds |
 
-**Conflict to resolve before any TFT work:** firmware v2 already drives the buzzer on **GP15** (quiet PWM). The
-backlight pin and the buzzer cannot both own GP15. One of them must move, and that decision belongs to the
-researcher at the bench. No working sensor assignment was changed to accommodate this display.
+**The radar page is 2-D, and it is not the Pico's own data.** The YDLIDAR is a single-plane 360° 2-D scanner
+and is connected to the PC, not to the Pico. The app sends one nearest range per angular sector (36 sectors,
+10°, 2 Hz by default) and the firmware plots those. A sector with no measured return is sent as `0` and
+nothing is drawn there: no point is interpolated, carried over from a neighbour or invented. Without a fresh
+frame the page says **NO HOST DATA** and draws nothing at all.
 
-Before a driver is written, the controller must be identified (ILI9341, ST7789 and others share this pin-out
-but need different initialization sequences), and power and ground wiring must be checked by the researcher.
-This document gives no power or ground wiring instructions.
+### Performance and safety of the display path
+
+- Redraws are capped at 5 Hz, and within a redraw only the fields whose text or colour changed are written.
+  Static labels and the radar rings are drawn once, when a page is entered.
+- Radar points are erased individually, by redrawing the previous positions in black. A full-screen repaint
+  happens only on a page change.
+- Every drawing call is guarded. An error is counted and reported in `$LCD`; after five consecutive errors
+  the backlight goes down, the display is given up on, and **the sensor loop continues unchanged**.
+- The sensor UARTs have a 512-byte receive buffer, which is about 560 ms of frames at 20 Hz, so a redraw
+  cannot cost a reading.
+- Startup draws nothing until the panel is initialized, and the backlight is the last thing switched on.
+  Shutdown puts every lamp and LED low and the backlight down, whatever stopped the loop.
+
+### The 3.3 V supply — NOT MEASURED
+
+The panel takes 3.3 V from the Pico's own regulator output (pin 36), which also feeds the Pico. **Nothing
+here has been measured:** not the panel's current, not the backlight's current, and not the headroom left on
+that regulator with the three TF-Luna sensors and both indicator lamps also drawing. The bench run worked,
+which shows the arrangement can start; it does not show what margin is left. Measure it before relying on the
+display for long periods, and do not assume the whole 3.3 V budget belongs to the TFT.
 
 ### Still to do on the real hardware
 1. Firmware v2 was uploaded to the Pico on 2026-11-27. The USB devices were then unplugged before its output
