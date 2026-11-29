@@ -132,40 +132,27 @@ Tests: `.venv\Scripts\python -m pytest tests` — 186 tests, all passing in this
 
 ---
 
-## Publishing this release (not done automatically)
+## Published
 
-This machine has **no git remote configured and no GitHub CLI installed**, so nothing has been pushed and no
-GitHub release exists yet. The three tags exist locally on their real commits:
+Released on 2026-11-29 to <https://github.com/rstmfsie-sudo/project-bantay-app>.
 
-| Tag | Commit | What it is |
-|---|---|---|
-| `v1.0.0` | `509ab7b` | the baseline snapshot, `desktop/package.json` 1.0.0 |
-| `v1.1.0` | `ed4e199` | the 1.1 feature set, `desktop/package.json` 1.1.0 |
-| `v1.2.0` | `a67d49d` | this release, `desktop/package.json` 1.2.0 |
+| Release | Tag | Commit | Installer asset |
+|---|---|---|---|
+| PROJECT BANTAY 1.2 (latest) | `v1.2.0` | `f68f6e7` | `PROJECT-BANTAY-Setup-1.2.0.exe`, 285,324,059 bytes |
+| PROJECT BANTAY 1.1 | `v1.1.0` | `75e1f70` | `PROJECT-BANTAY-Setup-1.1.0.exe`, 175,121,577 bytes |
+| PROJECT B.A.N.T.A.Y. 1.0.0 | `v1.0.0` | `5360d69` | published 2026-11-27, untouched by this release |
 
-The repository is `https://github.com/rstmfsie-sudo/project-bantay-app` (confirmed by the researcher on
-2026-11-28). To push:
+This working folder was created with `git init` rather than cloned, so its history was unrelated to the
+remote's: `git merge-base` found no common commit. The baseline commit's tree was byte-identical to the
+remote `main` tip (`410b905` on both), so the four local commits were replayed onto the real remote history
+with `git rebase --onto origin/main 509ab7b master` and each rebased tree was checked against its original
+before tagging. No commit was erased and nothing was force-pushed; the push to `main` was a fast-forward
+(`5360d69..f68f6e7`). The 1.0.0 tag and release already on the remote were left exactly as they were, so the
+local `v1.0.0` tag was deleted instead of being pushed.
 
-```powershell
-git remote add origin https://github.com/rstmfsie-sudo/project-bantay-app.git
-git push -u origin master
-git push origin v1.0.0 v1.1.0 v1.2.0
-```
+The installers are not in git — they are release assets only. `app\installer\<version>\` keeps each build
+locally.
 
-Never force-push: the remote may already contain history this clone does not have. If `git push` is rejected,
-fetch and inspect before doing anything else.
-
-Then create the releases. With the GitHub CLI installed and authenticated (`winget install GitHub.cli`,
-`gh auth login`):
-
-```powershell
-gh release create v1.2.0 --title "PROJECT BANTAY 1.2" --notes-file docs\RELEASE_1.2.md `
-  "app\installer\1.2.0\PROJECT-BANTAY-Setup-1.2.0.exe"
-gh release create v1.1.0 --title "PROJECT BANTAY 1.1" --notes "See CHANGELOG.md" `
-  "app\installer\1.1.0\PROJECT-BANTAY-Setup-1.1.0.exe"
-gh release create v1.0.0 --title "PROJECT BANTAY 1.0" --notes "See CHANGELOG.md" `
-  "app\installer\1.0.0\PROJECT-BANTAY-Setup-1.0.0.exe"
-```
-
-Or do it in the browser: Releases → Draft a new release → pick the existing tag → paste the notes → attach
-the installer. Do not overwrite a release that already exists on the remote; check first.
+Note: the published 1.0.0 asset is 285,658,417 bytes while this folder's `app\installer\1.0.0\` installer is
+175,078,524 bytes, so the binary attached to the 1.0.0 release is not the one in this folder. That release
+predates this work and was not changed.
