@@ -8,7 +8,10 @@ from backend.processing import Background, process, to_xy
 from backend.tracking import Tracker
 from backend.ydlidar import Scan
 
-CFG = dict(DEFAULTS)
+# These tests check the scan transform and the tracker in the SENSOR frame, so the mounting rotation is
+# pinned to 0. The product default is 90, the value confirmed on the researcher's unit; see
+# test_sync.py for the tests that cover that default and the vehicle-frame round trip.
+CFG = dict(DEFAULTS, angle_offset_deg=0.0)
 NF = 8   # len(ML_FEATURES)
 
 

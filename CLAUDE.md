@@ -65,3 +65,23 @@ Only then report the change as done.
 - Closing speed (`backend/motion.py`) is a RADIAL range rate from one beam, not a velocity. It returns None
   with a reason whenever the window is short, stale, gapped, noisy or the target changed.
 - Risk (`alerting.risk_for`) is separate from the measured level: it may be higher or UNKNOWN, never lower.
+
+## Version 1.3.0 facts (in development)
+- Branch `feature/project-bantay-1.3.0`. Audit and staged plan: `docs/AUDIT_1.3.0.md`.
+- `angle_offset_deg` now defaults to **90** in `backend/config.py`, the value confirmed on this unit. It was
+  0.0 through 1.2, including in the installed app's saved config, which rotated every scan point onto the
+  wrong side and is the most likely cause of the reported LiDAR/TF-Luna disagreement. Tests that check the
+  scan transform itself pin it back to 0.
+- The verified ILI9341 + lamp bench reference is `firmware/bench/bantay_tft_lamp_test.py`. Its two
+  non-obvious requirements: create `SPI(1, ...)` with **no `miso=`** and construct `rst`/`dc`/`cs`/`bl`
+  **after** it, because SPI1's default RX pin can claim GP12 (RESET) and GP8 (UART1 TX). `Pin.DRIVE_3` is a
+  12 mA drive *setting*, not a measurement of lamp current.
+- Three clocks are kept apart (`backend/timing.py`): the Pico's `ticks_ms` (wraps at 2**30), the host receive
+  time, and the wall clock. Freshness has five states; a distance is shown only while CURRENT or DELAYED.
+- Fusion refuses a comparison more than `fusion_max_dt_s` apart (status `unaligned`) instead of calling it a
+  disagreement. Nothing is ever interpolated to make two sensors agree.
+- The installed app's config had `ind_electrical_verified` and `motion_model_enabled` set to true, both
+  unjustified. Reset to false on 2026-11-29; the old file is `config.json.bak-2026-11-29`. The lamp current
+  is still unmeasured, so the electrical check stays PENDING.
+- Backup of the 1.2 state (app data, models, firmware, bench reference):
+  `..\bantay-backup-2026-11-29-v1.2\`.

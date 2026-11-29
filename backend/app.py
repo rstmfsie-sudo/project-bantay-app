@@ -227,8 +227,8 @@ class CalRun(BaseModel):
 
 @app.post("/api/calibration/collect")
 def calibration_collect(b: CalRun):
-    if b.kind not in ("calibration", "field_test"):
-        raise HTTPException(400, "kind must be calibration or field_test")
+    if b.kind not in ("calibration", "field_test", "cross"):
+        raise HTTPException(400, "kind must be calibration, field_test or cross")
     try:
         return engine.start_calibration(b.sensor, b.reference_m, b.duration_s, b.kind,
                                         b.model_dump(exclude={"sensor", "kind", "reference_m", "duration_s"}))
@@ -482,6 +482,13 @@ def train(b: TrainJob):
 def benchmark(cycles: int = 200):
     """Time the measurement, alert, indicator and model paths as they are right now."""
     return engine.benchmark(cycles)
+
+
+@app.get("/api/diagnostics")
+def diagnostics():
+    """Why two sensors disagree: every clock, timestamp, freshness state, coordinate frame and per-side
+    difference, with nothing averaged and nothing hidden."""
+    return engine.diagnostics()
 
 
 # ---------------------------------------------------------------- field observations

@@ -311,3 +311,82 @@ def test_the_benchmark_reports_measured_times_not_claims(cl):
         assert isinstance(b["measured"][k], float) and b["measured"][k] >= 0
     assert b["measured"]["motion_model_ms"] is None or b["measured"]["motion_model_ms"] > 0
     assert "Measured on this machine" in b["note"]
+
+
+# ----------------------------------------------------------------------------- diagnostics (Phase 5G)
+def test_the_diagnostics_page_reports_every_clock_and_frame(cl):
+    d = cl.get("/api/diagnostics").json()
+    assert set(d["frames"]["bearings"].items()) == {("forward", 0), ("left", 90), ("right", -90), ("rear", 180)}
+    assert d["frames"]["angle_offset_deg"] == 90.0, "the value confirmed on the researcher's unit"
+    assert d["freshness_thresholds"]["states"] == ["CURRENT", "DELAYED", "STALE", "INVALID", "DISCONNECTED"]
+    assert "no round trip" in d["clock"]["method"]
+    assert "completion time of the revolution" in d["lidar"]["timestamp_note"]
+
+
+def test_every_diagnostics_sensor_carries_its_own_timestamps_and_geometry(cl):
+    d = cl.get("/api/diagnostics").json()
+    assert {s["pos"] for s in d["sensors"]} == {"L", "R", "B"}
+    for s in d["sensors"]:
+        assert s["freshness"] in ("CURRENT", "DELAYED", "STALE", "INVALID", "DISCONNECTED")
+        for k in ("pico_ms", "t_sensor", "t_rx", "latency_s", "seq_gaps", "beam_plot_deg",
+                  "mount_vehicle", "mount_plot", "uncertainty_m", "alignment", "correction"):
+            assert k in s, k
+
+
+def test_diagnostics_claims_no_uncertainty_while_no_calibration_run_exists(cl):
+    d = cl.get("/api/diagnostics").json()
+    for s in d["sensors"]:
+        if s["uncertainty_m"] is None:
+            assert "no calibration run" in s["uncertainty_why"]
+
+
+def test_a_side_nothing_measured_is_not_reported_as_a_clear_road(cl):
+    """No hardware is reachable in these tests, so every side must say so rather than read SAFE."""
+    d = cl.get("/api/diagnostics").json()
+    for side, v in d["disagreement"].items():
+        if not v["valid"]:
+            assert v["nearest_m"] is None
+            assert "NOT a measured clear road" in v["why"]
+
+
+def test_diagnostics_never_averages_two_sensors_into_one_number(cl):
+    d = cl.get("/api/diagnostics").json()
+    for side, v in d["disagreement"].items():
+        assert set(("tfl_m", "lidar_m", "delta_m")) <= set(v)
+        if v["tfl_m"] is not None and v["lidar_m"] is not None:
+            assert v["delta_m"] == pytest.approx(v["tfl_m"] - v["lidar_m"], abs=1e-3)
+
+
+# ----------------------------------------------------------------------------- cross-sensor calibration
+def test_a_cross_sensor_run_is_an_accepted_kind(cl):
+    r = cl.post("/api/calibration/collect",
+                json={"sensor": "R", "reference_m": 1.5, "duration_s": 1.0, "kind": "cross"})
+    assert r.status_code == 200, r.text
+    for _ in range(100):
+        if not cl.get("/api/status").json()["cal_job"]["running"]:
+            break
+        time.sleep(0.05)
+    runs = cl.get("/api/calibration/runs?kind=cross").json()
+    assert runs and runs[0]["kind"] == "cross"
+
+
+def test_a_cross_sensor_run_keeps_both_sensors_own_numbers(cl):
+    cl.post("/api/calibration/collect",
+            json={"sensor": "L", "reference_m": 2.0, "duration_s": 1.0, "kind": "cross"})
+    for _ in range(100):
+        if not cl.get("/api/status").json()["cal_job"]["running"]:
+            break
+        time.sleep(0.05)
+    run = cl.get("/api/calibration/runs?kind=cross&sensor=L").json()[0]
+    c = run["cross"]
+    assert "lidar" in c and "delta_m" in c and "beam_plot_deg" in c
+    assert "sensor_origin_plot" in c and "sensor_origin_vehicle" in c
+    assert "uncalibrated until measured" in c["note"]
+    # No hardware here, so both sides are empty: the run must say so rather than invent an agreement.
+    assert c["delta_m"] is None or isinstance(c["delta_m"], float)
+
+
+def test_an_unknown_calibration_kind_is_still_refused(cl):
+    r = cl.post("/api/calibration/collect",
+                json={"sensor": "R", "reference_m": 1.5, "duration_s": 1.0, "kind": "guesswork"})
+    assert r.status_code == 400 and "calibration, field_test or cross" in r.text

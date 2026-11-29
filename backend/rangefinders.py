@@ -5,9 +5,17 @@ Pico -> PC (ASCII lines, XOR checksum of the text between '$' and '*'):
     $TFL,<seq>,<ms>,<id>,<pos>,<dist_cm>,<amp>,<status>*HH    per sensor, ~20 Hz
     $DIAG,<seq>,<ms>,<id>,<frames_ok>,<frames_bad>,<bytes>*HH   per sensor, 1 Hz
     $BOOT,<fw>,<id>:<pos>:<iface>:<pins>|...*HH                 at start, every 10 s
-The app never writes to the Pico (unread input would fill its USB buffer and block both sides).
+PC -> Pico: only `$TEST,<channel>,<0|1>` for the indicator self-test, and only to firmware 2.2 or later.
+Older firmware never reads its input, so writing to it would fill the USB buffer and block both sides; see
+send_command, which refuses anything earlier.
 
-A distance is only ever shown while it is FRESH (< STALE_S old) and the sensor reported status OK.
+TIMESTAMPS. Every `$TFL` line carries the Pico's own `ticks_ms` and a sequence number. The tick is the
+earliest time we know of for a reading, so it is kept and mapped onto this host's clock by
+backend/timing.PicoClock; the host receive time is kept separately rather than standing in for it.
+
+FRESHNESS. Each reading reports one of the five states in backend/timing.py, and a distance is only ever
+shown while that state is CURRENT or DELAYED and the sensor reported a usable value. A side with no usable
+measurement is NOT a measured clear road: vehicle.monitor reports valid=False for it instead of SAFE.
 """
 from __future__ import annotations
 
@@ -17,6 +25,7 @@ import time
 from dataclasses import dataclass, field
 
 from .calibration import correct
+from . import timing
 
 log = logging.getLogger("bantay.rangefinders")
 PICO_VID = 0x2E8A
@@ -28,6 +37,7 @@ STALE_S = 0.5
 SENSORS = {1: ("TF-Luna Right", "R"), 2: ("TF-Luna Left", "L"), 3: ("TF-Luna Rear", "B")}
 POS_TO_ID = {pos: sid for sid, (_, pos) in SENSORS.items()}
 PICO_STATUSES = {"OK", "WEAK", "STALE", "NODATA", "BADFRAMES"}
+SEQ_PERIOD = 1000000        # firmware: seq = (seq + 1) % 1000000
 
 
 def checksum_ok(line: str) -> str | None:
@@ -90,24 +100,54 @@ class SensorState:
     last_rx_t: float | None = None    # last line received for this sensor
     last_ok_t: float | None = None    # last line with a valid distance
     seq: int | None = None
+    pico_ms: int | None = None        # the Pico's own ticks_ms for the last line (raw, wraps)
+    t_sensor: float | None = None     # that tick mapped onto the host monotonic clock (best known acq. time)
+    t_rx: float | None = None         # host monotonic time the line was read off the serial port
+    seq_gaps: int = 0                 # lines this sensor skipped: its own packets that never arrived
     frames_ok: int = 0
     frames_bad: int = 0
     bytes: int = 0
     source: str = "pico"              # pico | simulation
 
-    def view(self, now: float, correction: dict | None = None) -> dict:
+    def view(self, now: float, correction: dict | None = None, cfg: dict | None = None,
+             link_up: bool = True) -> dict:
         """`m_raw` is exactly what the sensor reported; `m` is `m_raw` with the calibration correction
-        applied (identical when no correction is active). The raw value is always kept and reported."""
-        fresh = self.last_rx_t is not None and now - self.last_rx_t < STALE_S
-        live = fresh and self.dist_m is not None
+        applied (identical when no correction is active). The raw value is always kept and reported.
+
+        `freshness` is one of the five states in backend/timing.py, and `m`/`m_raw` are None unless that
+        state is usable. A side with no usable measurement is NOT a measured clear road: see
+        vehicle.monitor, which reports valid=False for it rather than SAFE.
+        """
+        cfg = cfg or {"fresh_current_s": 0.15, "fresh_stale_s": STALE_S}
+        age = None if self.last_rx_t is None else now - self.last_rx_t
+        fv = timing.freshness(age, self.dist_m is not None, link_up and self.last_rx_t is not None, cfg)
+        live = timing.usable(fv) and self.dist_m is not None
+        # `fresh` is kept for the 1.0-1.2 interface and still means exactly what it did there: a line for
+        # this sensor arrived recently. It is deliberately NOT the same as "carried a usable distance" - a
+        # sensor that reports NODATA on time is present and must keep reporting its own status, so INVALID
+        # counts as recent while STALE and DISCONNECTED do not.
+        fresh = fv not in (timing.STALE, timing.DISCONNECTED)
         status = self.status if fresh else ("STALE" if self.last_rx_t else "OFFLINE")
         raw = self.dist_m if live else None
         corrected, extrapolated = correct(raw, correction)
+        sd = (correction or {}).get("stdev_m")
         return {"id": self.id, "name": self.name, "pos": self.pos, "status": status, "fresh": fresh,
+                "freshness": fv, "freshness_why": timing.FRESHNESS_WHY[fv],
                 "m": corrected, "m_raw": raw, "amp": self.amp if fresh else None,
                 "corrected": corrected is not None and raw is not None and abs(corrected - raw) > 1e-9,
                 "extrapolated": extrapolated, "correction_mode": (correction or {}).get("mode", "none"),
-                "age_s": None if self.last_rx_t is None else round(now - self.last_rx_t, 2),
+                "age_s": None if age is None else round(age, 3),
+                # Three times, deliberately kept apart. t_sensor is the Pico's own tick mapped onto this
+                # host's clock and is the earliest time we know of; t_rx is when the line reached the host.
+                "pico_ms": self.pico_ms, "t_sensor": self.t_sensor, "t_rx": self.t_rx,
+                "latency_s": (None if (self.t_sensor is None or self.t_rx is None)
+                              else round(self.t_rx - self.t_sensor, 4)),
+                # Only a calibration run can say how much a reading scatters. Until one exists this is None,
+                # never a figure copied out of a datasheet.
+                "uncertainty_m": sd,
+                "uncertainty_why": ("1 sigma of this sensor's calibration run" if sd is not None
+                                    else "no calibration run recorded for this sensor"),
+                "seq": self.seq, "seq_gaps": self.seq_gaps,
                 "last_ok_t": self.last_ok_t, "frames_ok": self.frames_ok, "frames_bad": self.frames_bad,
                 "bytes": self.bytes, "source": self.source}
 
@@ -137,6 +177,8 @@ class RangefinderLink(threading.Thread):
         self.sensors = {sid: SensorState(sid, name, pos) for sid, (name, pos) in SENSORS.items()}
         self._halt = threading.Event()
         self._ser = None
+        # Maps the Pico's free-running ticks_ms onto this host's monotonic clock; see backend/timing.py.
+        self.clock = timing.PicoClock()
         self.lock = threading.Lock()
         # {pos: correction record from the calibration store}; the Engine keeps this up to date.
         self.corrections: dict[str, dict] = {}
@@ -147,8 +189,13 @@ class RangefinderLink(threading.Thread):
 
     def views(self, now=None) -> list[dict]:
         now = time.time() if now is None else now
+        try:
+            cfg = self.get_cfg()
+        except Exception:                       # a view must never fail because settings could not be read
+            cfg = None
+        up = self.status.state in ("connected", "stale", "simulation")
         with self.lock:
-            return [s.view(now, self.corrections.get(s.pos)) for s in self.sensors.values()]
+            return [s.view(now, self.corrections.get(s.pos), cfg, up) for s in self.sensors.values()]
 
     def readings(self, now=None) -> dict:
         """{pos: metres or None} for fresh, valid readings only, with any calibration correction applied."""
@@ -157,6 +204,14 @@ class RangefinderLink(threading.Thread):
     def raw_readings(self, now=None) -> dict:
         """{pos: metres or None} as reported by the sensor. Calibration collection MUST use these."""
         return {v["pos"]: v["m_raw"] for v in self.views(now)}
+
+    def times(self, now=None) -> dict:
+        """{pos: best known acquisition time, in host seconds} for fresh readings only, else None.
+
+        This is the Pico's own tick mapped onto the host clock, not the time the line arrived. Fusion uses it
+        to refuse a comparison between readings taken too far apart; see backend/timing.py.
+        """
+        return {v["pos"]: (v["t_sensor"] if v["m"] is not None else None) for v in self.views(now)}
 
     def send_command(self, body: str) -> bool:
         """Write ONE '$body*HH' line to the Pico. Used only for the indicator self-test.
@@ -198,6 +253,9 @@ class RangefinderLink(threading.Thread):
             for pos, m in readings.items():
                 s = self.sensors[POS_TO_ID[pos]]
                 s.dist_m, s.amp, s.status, s.source = m, None, "SIMULATED", "simulation"
+                # A simulated reading has no sensor of its own, so its acquisition time IS the host time.
+                # It is still filled in, so the freshness and alignment logic behaves the same way.
+                s.pico_ms, s.t_sensor, s.t_rx = None, now, now
                 s.last_rx_t = now
                 if m is not None:
                     s.last_ok_t = now
@@ -218,8 +276,17 @@ class RangefinderLink(threading.Thread):
                 s = self.sensors[msg["id"]]
                 if s.seq is not None and msg["seq"] == s.seq:
                     return True                                     # duplicate line
+                if s.seq is not None:
+                    # The firmware's seq counts its own cycles, so a step of more than one means this
+                    # sensor's packets went missing, not that the host fell behind.
+                    gap = (msg["seq"] - s.seq) % SEQ_PERIOD
+                    if gap > 1:
+                        s.seq_gaps += gap - 1
                 s.seq, s.status, s.amp, s.source = msg["seq"], msg["status"], msg["amp"], "pico"
                 s.dist_m = msg["dist_m"]
+                s.pico_ms = msg["ms"]
+                s.t_sensor = self.clock.update(msg["ms"], now)
+                s.t_rx = now
                 s.last_rx_t = now
                 if msg["dist_m"] is not None:
                     s.last_ok_t = now
@@ -230,6 +297,9 @@ class RangefinderLink(threading.Thread):
                 st.lamps = {k: msg[k] for k in ("left", "left_on", "right", "right_on", "enabled")}
                 st.lamps["t"] = now
             elif msg["type"] == "BOOT":
+                if st.firmware is None or msg["fw"] != st.firmware:
+                    # A reboot restarts ticks_ms from an arbitrary value, so the old mapping is worthless.
+                    self.clock.reset("Pico reported BOOT")
                 st.firmware = msg["fw"]
             elif msg["type"] == "ERR":
                 st.errors = (st.errors + [msg["text"]])[-5:]
@@ -271,6 +341,7 @@ class RangefinderLink(threading.Thread):
                 time.sleep(2)
                 continue
             st.connects += 1
+            self.clock.reset("serial port reopened")
             self._ser, st.port = ser, port
             st.state, st.message = "stale", "Connected; waiting for TF-Luna lines (is BANTAY firmware v2 on the Pico?)"
             buf, n, t0 = b"", 0, time.time()

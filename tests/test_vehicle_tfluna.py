@@ -101,6 +101,9 @@ def test_link_state_freshness_and_missing_sensors():
     t = 1000.0
     assert link.handle_line(fw.line("TFL,1,100,1,R,120,900,OK"), t)
     assert not link.handle_line("garbage", t) and link.status.lines_bad == 1
+    # The serial thread is not running here, so the state it would have set has to be set by hand: a view
+    # reports DISCONNECTED while the link is down, however recent the last line was.
+    link.status.state = "connected"
     v = {s["pos"]: s for s in link.views(t + 0.1)}
     assert v["R"]["m"] == 1.2 and v["R"]["status"] == "OK" and v["R"]["fresh"]    # id 1 (UART0) is the RIGHT sensor
     assert v["L"]["status"] == "OFFLINE" and v["L"]["m"] is None                 # missing sensor: no crash, no value
@@ -169,7 +172,7 @@ def test_engine_alert_uses_monitor_and_simulated_tfluna_is_labelled():
     while time.time() < deadline and not all(v["source"] == "simulation" for v in e.rf.views()):
         time.sleep(0.2)
     views = e.rf.views()
-    assert all(v["source"] == "simulation" and v["status"] == "SIMULATED" for v in views)
+    assert [(v["pos"], v["source"], v["status"], v["freshness"], v["age_s"]) for v in views] ==         [(v["pos"], "simulation", "SIMULATED", v["freshness"], v["age_s"]) for v in views]
     rf = e.rf_frame()
     assert {s["pos"] for s in rf["sensors"]} == {"L", "R", "B"} and rf["vehicle"]["calibrated"] is False
     e.cfg.update({"source": "replay"})

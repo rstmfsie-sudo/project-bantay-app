@@ -25,7 +25,11 @@ DEFAULTS = {
     "replay_file": "",
     "record": False,               # save every raw revolution to data/recordings/*.jsonl
     # geometry: the sensor reports clockwise angles; set mounting yaw so 0 deg points where you want
-    "angle_offset_deg": 0.0,
+    # 90 is the value the researcher confirmed on this unit: it makes the sensor's front point up the plot,
+    # which is also what lines the vehicle frame (x forward, y left) up with the physical vehicle. A wrong
+    # value here rotates every scan point onto the wrong side, so a TF-Luna beam compared against the LiDAR
+    # lands on nothing. Re-measure it if the LiDAR is ever remounted.
+    "angle_offset_deg": 90.0,
     "mirror": True,                # True: convert clockwise sensor angles to the math (counter-clockwise) convention
     # filtering
     "range_min_m": 0.05,
@@ -88,6 +92,20 @@ DEFAULTS = {
     "alert_confirm_n": 2,          # cycles (10 Hz) a higher level must persist before it is reported
     "alert_release_s": 1.0,        # seconds a lower level must persist before the level drops
     "fusion_tol_m": 0.30,          # LiDAR vs TF-Luna distance agreement for a fused object
+    # A LiDAR revolution takes ~165 ms at 6 Hz and the TF-Luna stream arrives at ~20 Hz, so two readings are
+    # never taken at the same instant. Beyond this gap they are not compared at all: an object at 5 m/s moves
+    # 0.6 m in 120 ms, more than fusion_tol_m, so comparing them would report a disagreement that is really
+    # only the time difference.
+    "fusion_max_dt_s": 0.12,
+    # Half-angle of the cone searched for the LiDAR point that stands for a TF-Luna beam in a cross-sensor
+    # check. The TF-Luna's field of view is about 2 degrees; widening this lets a neighbouring object answer
+    # for the target.
+    "cross_beam_halfwidth_deg": 2.0,
+    # freshness thresholds (backend/timing.py). CURRENT is about three TF-Luna samples at 20 Hz; past
+    # fresh_stale_s a reading is no longer shown as the situation now. fresh_stale_s keeps the 0.5 s that
+    # 1.0 to 1.2 used, so this release does not quietly change which readings count as live.
+    "fresh_current_s": 0.15,
+    "fresh_stale_s": 0.5,
     # alerts
     "alert_sound": True,           # audible warning in the app
     "alert_volume": 0.3,           # 0..1 (kept quiet: max gain is low)

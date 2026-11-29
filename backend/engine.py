@@ -30,6 +30,8 @@ from . import twin
 from .twin import SimulationThread
 from . import vehicle
 from .fusion import fuse
+from . import fusion
+from . import timing
 from .processing import Background, process
 from .tracking import Tracker
 from .ydlidar import LidarDriver, Scan
@@ -145,11 +147,14 @@ class Engine:
         frame, clusters = process(scan, cfg, self.bg)
         tracks = []
         geom, tfl = vehicle.sensor_geometry(cfg), self.rf.readings() if cfg["rf_enabled"] else {}
+        tfl_t = self.rf.times() if cfg["rf_enabled"] else {}
+        scan_period = 1.0 / scan.freq_hz if scan.freq_hz else None
         use_ml =cfg["classifier"] == "ml" and self.ml.available
         use_nn = cfg["classifier"] == "nn" and self.nn.available
         for tr in self.tracker.step(clusters, scan.t, cfg):
             d = self.tracker.describe(tr, cfg)
-            d["fusion"] = fz = None if replay else fuse(d, cfg, geom, tfl)   # a replayed scan has no matching live beam
+            # a replayed scan has no matching live beam. scan.t and rf.times() share the host clock.
+            d["fusion"] = fz = None if replay else fuse(d, cfg, geom, tfl, tfl_t, scan.t, scan_period)
             d["range_fused"] = d["range"] + fz["delta_m"] if fz and fz["status"] == "confirmed" else None
             if use_nn:
                 tr.category, tr.confidence, tr.method = self.nn.predict(tr.cluster["points"], feature_vector(d),
@@ -209,6 +214,88 @@ class Engine:
     NO_INTENSITY = [i for i, n in enumerate(ML_FEATURES) if n != "mean_intensity"]   # the twin does not model intensity
 
     # ------------------------------------------------------------ benchmark
+    def diagnostics(self) -> dict:
+        """Everything needed to see WHY two sensors disagree, with nothing reconciled for presentation.
+
+        It answers the question the researcher actually asked: the YDLIDAR and the TF-Luna readings look
+        wrong together. So it reports each sensor's raw value, its corrected value, its three timestamps, its
+        age, its freshness state, where its beam points in both coordinate frames, how far apart in time it
+        is from the current LiDAR revolution, and the remaining disagreement per side. Nothing here is
+        averaged and nothing is hidden: if two sensors say different things, both numbers appear.
+        """
+        cfg, frame, now = self.cfg.get(), self.frame, time.time()
+        geom = vehicle.sensor_geometry(cfg)
+        views = self.rf.views(now)
+        scan_t = frame.get("t") if frame else None
+        ls = self.driver.status
+        freq = ls.freq_measured or ls.freq_reported or None
+        period = 1.0 / freq if freq else None
+        sensors = []
+        for v in views:
+            pos = v["pos"]
+            g = geom[pos]
+            al = timing.align(scan_t, v["t_sensor"], cfg["fusion_max_dt_s"])
+            corr = self.rf.corrections.get(pos) or {}
+            sensors.append({
+                **{k: v[k] for k in ("id", "name", "pos", "status", "freshness", "freshness_why", "m", "m_raw",
+                                     "age_s", "pico_ms", "t_sensor", "t_rx", "latency_s", "seq", "seq_gaps",
+                                     "uncertainty_m", "uncertainty_why", "source", "amp")},
+                # The same mount expressed in both frames, because a wrong angle_offset_deg shows up here
+                # first: the plot-frame beam angle is where the app thinks this sensor is looking.
+                "mount_vehicle": g["mount_vehicle"], "yaw_vehicle": g["yaw_vehicle"],
+                "mount_plot": [round(g["x"], 4), round(g["y"], 4)], "beam_plot_deg": round(g["angle"], 2),
+                "correction": {"mode": corr.get("mode", "none"), "points": corr.get("points"),
+                               "updated": corr.get("updated"), "geom": corr.get("geom")},
+                "alignment": al,
+            })
+        # Per-side disagreement, straight out of the same monitor the alerting uses.
+        mon = vehicle.monitor(cfg, self.fresh_points(frame, now), self.rf.readings(now))
+        disagreement = {}
+        for side, d in mon["sides"].items():
+            a, b = d["tfl_m"], d["lidar_m"]
+            disagreement[side] = {
+                "tfl_m": a, "lidar_m": b,
+                "delta_m": None if (a is None or b is None) else round(a - b, 4),
+                "within_tol": None if (a is None or b is None) else abs(a - b) <= cfg["fusion_tol_m"],
+                "valid": d["valid"], "nearest_m": d["nearest_m"], "source": d["source"],
+                "why": ("both sensors reported" if (a is not None and b is not None) else
+                        "only the TF-Luna reported" if a is not None else
+                        "only the LiDAR reported" if b is not None else
+                        "neither sensor reported: this side is NOT a measured clear road"),
+            }
+        return {
+            "t": now,
+            "clock": self.rf.clock.view(),
+            "frames": {
+                "vehicle": "origin at the vehicle centre, x forward, y to the LEFT, angles CCW from forward",
+                "plot": "the LiDAR at the origin; the vehicle's forward axis points along angle_offset_deg",
+                "angle_offset_deg": cfg["angle_offset_deg"],
+                "geometry_calibrated": cfg.get("geometry_calibrated", False),
+                "bearings": {"forward": 0, "left": 90, "right": -90, "rear": 180},
+            },
+            "lidar": {
+                "scan_t": scan_t, "scan_age_s": None if scan_t is None else round(now - scan_t, 3),
+                "freq_hz": freq, "revolution_s": period,
+                "points": len((frame or {}).get("points") or []),
+                "state": ls.state, "scans": ls.scans,
+                # Scan.t is when the revolution finished, so a point from the start of the sweep is this
+                # much older. Per-point sweep times are not implemented.
+                "timestamp_uncertainty_s": period,
+                "timestamp_note": "Scan.t is the completion time of the revolution, not of each point",
+            },
+            "alignment": {"max_dt_s": cfg["fusion_max_dt_s"],
+                          "note": "beyond max_dt_s the two sensors are not compared at all; nothing is "
+                                  "interpolated, because interpolating a distance would invent a reading"},
+            "freshness_thresholds": {"current_s": cfg["fresh_current_s"], "stale_s": cfg["fresh_stale_s"],
+                                     "states": list(timing.FRESHNESS)},
+            "sensors": sensors,
+            "disagreement": disagreement,
+            "rates": {"tfl_hz": self.rf.status.rate_hz, "lidar_hz": freq,
+                      "lines_ok": self.rf.status.lines_ok, "lines_bad": self.rf.status.lines_bad},
+            "source": cfg["source"],
+            "simulated": cfg["source"] == "simulation",
+        }
+
     def benchmark(self, cycles: int = 200) -> dict:
         """MEASURE the hot paths, so an optimization can be judged instead of asserted.
 
@@ -557,6 +644,8 @@ class Engine:
         """
         if sensor not in ("L", "R", "B"):
             raise ValueError("sensor must be L, R or B")
+        if kind == "cross" and self.cfg.get()["source"] == "replay":
+            raise ValueError("a cross-sensor check needs live sensors: a replayed scan has no matching beam")
         if self.cal_job.get("running"):
             raise ValueError("A calibration collection is already running")
         if not 1.0 <= duration_s <= 120.0:
@@ -572,6 +661,8 @@ class Engine:
         try:
             end = time.time() + duration_s
             raw, invalid = [], 0
+            cross = kind == "cross"
+            lidar_raw, dts, empty = [], [], 0
             while time.time() < end:
                 time.sleep(0.05)
                 v = self.rf.raw_readings().get(sensor)       # RAW: a correction must never be calibrated on
@@ -579,8 +670,24 @@ class Engine:
                     invalid += 1
                 else:
                     raw.append(round(v, 4))
+                if cross:
+                    # The SAME direction, from the SAME origin, at the same moment: what the LiDAR would
+                    # report if it looked where this TF-Luna looks. Nothing is averaged across the two.
+                    cfg_now, frame = self.cfg.get(), self.frame
+                    g = vehicle.sensor_geometry(cfg_now)[sensor]
+                    lm, npts = fusion.beam_range((frame or {}).get("points"), (g["x"], g["y"]), g["angle"],
+                                                 cfg_now["cross_beam_halfwidth_deg"], cfg_now["range_max_m"])
+                    if lm is None:
+                        empty += 1
+                    else:
+                        lidar_raw.append(round(lm, 4))
+                    al = timing.align((frame or {}).get("t"), self.rf.times().get(sensor),
+                                      cfg_now["fusion_max_dt_s"])
+                    if al["dt_s"] is not None:
+                        dts.append(al["dt_s"])
                 j.update(progress=max(0.0, min(1.0, 1 - (end - time.time()) / duration_s)),
-                         n=len(raw), raw=raw[-200:], invalid=invalid)
+                         n=len(raw), raw=raw[-200:], invalid=invalid,
+                         lidar_n=len(lidar_raw) if cross else None)
             s = calibration.summarize_run(reference_m, raw)
             corr = self.db.corrections().get(sensor)
             corrected, _ = calibration.correct(s["median_m"], corr)
@@ -589,6 +696,26 @@ class Engine:
                    ("reference_m", "n", "mean_m", "median_m", "stdev_m", "min_m", "max_m", "error_m")},
                    **{k: meta.get(k) for k in
                       ("environment", "lighting", "target_material", "surface", "notes", "result")}}
+            if kind == "cross":
+                ls = calibration.summarize_run(reference_m, lidar_raw)
+                tfl_med, lid_med = s["median_m"], ls["median_m"]
+                g = vehicle.sensor_geometry(self.cfg.get())[sensor]
+                row["cross"] = {
+                    "lidar": ls, "lidar_empty_cycles": empty,
+                    "sensor_origin_plot": [round(g["x"], 4), round(g["y"], 4)],
+                    "sensor_origin_vehicle": g["mount_vehicle"],
+                    "beam_plot_deg": round(g["angle"], 2), "yaw_vehicle_deg": g["yaw_vehicle"],
+                    "half_width_deg": self.cfg.get()["cross_beam_halfwidth_deg"],
+                    # The disagreement, kept as its own number. Neither sensor's value is adjusted.
+                    "delta_m": None if (tfl_med is None or lid_med is None) else round(tfl_med - lid_med, 4),
+                    "dt_mean_s": (sum(dts) / len(dts)) if dts else None,
+                    "dt_max_s": max((abs(d) for d in dts), default=None),
+                    "aligned": bool(dts) and max(abs(d) for d in dts) <= self.cfg.get()["fusion_max_dt_s"],
+                    "note": ("A disagreement here is not automatically a sensor error: the two sensors have "
+                             "different origins, fields of view and sample times, and the mounting geometry "
+                             "is uncalibrated until measured."),
+                }
+                j.update(cross=row["cross"])
             rid = self.db.add_calib_run(row)
             j.update(running=False, progress=1.0, run_id=rid, stats=s, invalid=invalid,
                      message=("no valid reading from this sensor during the run" if not raw else

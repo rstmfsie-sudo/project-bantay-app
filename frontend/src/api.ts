@@ -170,6 +170,34 @@ export type IdentifyJob = {
   sensors: Record<string, { sensor: string; label: string; n: number; valid: number;
     baseline_m: number | null; min_m: number | null; drop_m: number | null; lost_signal: boolean }>;
 };
+export type Freshness = "CURRENT" | "DELAYED" | "STALE" | "INVALID" | "DISCONNECTED";
+export const FRESHNESS_TONE: Record<Freshness, "ok" | "warn" | "bad" | ""> = {
+  CURRENT: "ok", DELAYED: "warn", STALE: "bad", INVALID: "bad", DISCONNECTED: "",
+};
+export const FRESHNESS_LABEL: Record<Freshness, string> = {
+  CURRENT: "Current", DELAYED: "Delayed", STALE: "Stale", INVALID: "Invalid", DISCONNECTED: "No link",
+};
+/** Why two sensors disagree, with nothing averaged and nothing hidden. GET /api/diagnostics */
+export type Diagnostics = {
+  t: number;
+  clock: { samples: number; offset_s: number | null; jitter_s: number | null; elapsed_ms: number;
+    wraps: number; backwards: number; window: number; method: string };
+  frames: { vehicle: string; plot: string; angle_offset_deg: number; geometry_calibrated: boolean;
+    bearings: Record<string, number> };
+  lidar: { scan_t: number | null; scan_age_s: number | null; freq_hz: number | null; revolution_s: number | null;
+    points: number; state: string; scans: number; timestamp_uncertainty_s: number | null; timestamp_note: string };
+  alignment: { max_dt_s: number; note: string };
+  freshness_thresholds: { current_s: number; stale_s: number; states: Freshness[] };
+  sensors: (TFLSensor & {
+    mount_vehicle: number[]; yaw_vehicle: number; mount_plot: number[]; beam_plot_deg: number;
+    correction: { mode: string; points: number[][] | null; updated: number | null; geom: string | null };
+    alignment: { dt_s: number | null; aligned: boolean; why: string };
+  })[];
+  disagreement: Record<string, { tfl_m: number | null; lidar_m: number | null; delta_m: number | null;
+    within_tol: boolean | null; valid: boolean; nearest_m: number | null; source: string | null; why: string }>;
+  rates: { tfl_hz: number; lidar_hz: number | null; lines_ok: number; lines_bad: number };
+  source: string; simulated: boolean;
+};
 export type Benchmark = {
   cycles: number; measured: Record<string, number | null | string>; scan_processing_ms: number | null;
   dropped_scans: number; note: string;
@@ -198,6 +226,13 @@ export type TFLSensor = {
   /** `m_raw` is the sensor's own reading; `m` has the calibration correction applied (they match when none is). */
   m_raw: number | null; corrected: boolean; extrapolated: boolean; correction_mode: string;
   age_s: number | null; last_ok_t: number | null; frames_ok: number; frames_bad: number; bytes: number; source: string;
+  /** One of CURRENT | DELAYED | STALE | INVALID | DISCONNECTED. `m` is only set for CURRENT and DELAYED. */
+  freshness?: Freshness; freshness_why?: string;
+  /** Three separate clocks: the Pico's own tick, that tick mapped onto this host, and the receive time. */
+  pico_ms?: number | null; t_sensor?: number | null; t_rx?: number | null; latency_s?: number | null;
+  seq?: number | null; seq_gaps?: number;
+  /** Null until a calibration run exists. Never a figure copied from a datasheet. */
+  uncertainty_m?: number | null; uncertainty_why?: string;
   x: number; y: number; angle: number; yaw_vehicle: number; mount_vehicle: [number, number];
 };
 /** `valid: false` means no measurement reached this side at all - not a measured clear road. */

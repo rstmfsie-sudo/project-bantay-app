@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, fmt, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
+import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, Diagnostics, fmt, FRESHNESS_LABEL, FRESHNESS_TONE, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
 import type { ViewProps } from "../App";
 import Iso3D, { Beam, Prim, roundedRect } from "../Iso3D";
 import { tfLuna } from "../sensors3d";
@@ -917,6 +917,117 @@ export function BenchmarkCard() {
   );
 }
 
+export function DiagnosticsCard() {
+  const [d, setD] = useState<Diagnostics | null>(null);
+  const [on, setOn] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    const tick = async () => {
+      try { const r = await api<Diagnostics>("/api/diagnostics"); if (live) { setD(r); setErr(null); } }
+      catch (e) { if (live) setErr((e as Error).message); }
+    };
+    tick();
+    const h = setInterval(tick, 500);
+    return () => { live = false; clearInterval(h); };
+  }, [on]);
+  const num = (v: number | null | undefined, unit = "", dp = 3) =>
+    v == null ? <span className="faint">—</span> : <span className="mono">{v.toFixed(dp)}{unit}</span>;
+  return (
+    <div className="card">
+      <div className="spread">
+        <h3>Sensor diagnostics</h3>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {d?.simulated && <span className="chip warn">SIMULATED</span>}
+          <button className={`btn sm ${on ? "" : "primary"}`} onClick={() => setOn(!on)}>
+            {on ? "Stop" : "Start"}
+          </button>
+        </div>
+      </div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Why two sensors disagree. Every reading keeps its own number, its own clock and its own freshness:
+        nothing here is averaged, and a disagreement is shown rather than reconciled. A difference is not
+        automatically a sensor error — the two sensors have different origins, fields of view and sample
+        times, and the mounting geometry is uncalibrated until you measure it.
+      </p>
+      {err && <div className="chip bad" style={{ marginBottom: 8 }}>{err}</div>}
+      {!d && on && <div className="faint" style={{ fontSize: 12 }}>Waiting for the first reading…</div>}
+      {d && <>
+        <h4 style={{ margin: "12px 0 6px", fontSize: 12.5, textTransform: "uppercase", letterSpacing: .4 }}>Clocks</h4>
+        <div className="kv" style={{ fontSize: 12 }}>
+          <span>Pico → host offset</span><span>{num(d.clock.offset_s, " s", 4)}</span>
+          <span>timestamp uncertainty</span><span>{num(d.clock.jitter_s, " s", 4)}</span>
+          <span>offset samples</span><span className="mono">{d.clock.samples} / {d.clock.window}</span>
+          <span>counter wraps</span><span className="mono">{d.clock.wraps}</span>
+          <span>out-of-order lines</span><span className="mono">{d.clock.backwards}</span>
+          <span>LiDAR revolution</span><span>{num(d.lidar.revolution_s, " s", 3)}</span>
+          <span>scan age</span><span>{num(d.lidar.scan_age_s, " s", 3)}</span>
+          <span>rates</span>
+          <span className="mono">{d.rates.tfl_hz.toFixed(1)} Hz TF-Luna · {d.rates.lidar_hz?.toFixed(1) ?? "—"} Hz LiDAR</span>
+          <span>bad lines</span><span className="mono">{d.rates.lines_bad} of {d.rates.lines_ok + d.rates.lines_bad}</span>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>{d.clock.method}. {d.lidar.timestamp_note}.</div>
+
+        <h4 style={{ margin: "14px 0 6px", fontSize: 12.5, textTransform: "uppercase", letterSpacing: .4 }}>Per sensor</h4>
+        <div style={{ overflowX: "auto" }}>
+          <table className="t" style={{ fontSize: 11.5, width: "100%" }}>
+            <thead><tr>
+              <th>Sensor</th><th>Freshness</th><th>Raw</th><th>Corrected</th><th>Age</th>
+              <th>Latency</th><th>Gap to scan</th><th>Beam (plot)</th><th>Mount (vehicle)</th><th>Lost</th>
+            </tr></thead>
+            <tbody>
+              {d.sensors.map((s) => (
+                <tr key={s.pos}>
+                  <td>{s.name}</td>
+                  <td><span className={`chip ${FRESHNESS_TONE[s.freshness ?? "DISCONNECTED"]}`}
+                        title={s.freshness_why}>{FRESHNESS_LABEL[s.freshness ?? "DISCONNECTED"]}</span></td>
+                  <td>{num(s.m_raw, " m", 3)}</td>
+                  <td>{num(s.m, " m", 3)}{s.correction.mode !== "none" && <span className="faint"> ({s.correction.mode})</span>}</td>
+                  <td>{num(s.age_s, " s", 3)}</td>
+                  <td>{num(s.latency_s, " s", 4)}</td>
+                  <td>{s.alignment.aligned
+                    ? num(s.alignment.dt_s, " s", 3)
+                    : <span className="chip bad" title={s.alignment.why}>unaligned</span>}</td>
+                  <td className="mono">{s.beam_plot_deg.toFixed(1)}°</td>
+                  <td className="mono">{s.mount_vehicle.map((v) => v.toFixed(2)).join(", ")}</td>
+                  <td className="mono">{s.seq_gaps ?? 0}</td>
+                </tr>))}
+            </tbody>
+          </table>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>
+          Mounting rotation {d.frames.angle_offset_deg}°, geometry{" "}
+          {d.frames.geometry_calibrated ? "measured" : <b>UNCALIBRATED</b>}. Beam angles are in the plot frame;
+          mounts are in the vehicle frame ({d.frames.vehicle}). Readings further apart than{" "}
+          {(d.alignment.max_dt_s * 1000).toFixed(0)} ms are not compared at all.
+        </div>
+
+        <h4 style={{ margin: "14px 0 6px", fontSize: 12.5, textTransform: "uppercase", letterSpacing: .4 }}>Disagreement per side</h4>
+        <div style={{ overflowX: "auto" }}>
+          <table className="t" style={{ fontSize: 11.5, width: "100%" }}>
+            <thead><tr><th>Side</th><th>TF-Luna</th><th>YDLIDAR</th><th>Difference</th><th>What reported</th></tr></thead>
+            <tbody>
+              {Object.entries(d.disagreement).map(([side, v]) => (
+                <tr key={side}>
+                  <td style={{ textTransform: "capitalize" }}>{side}</td>
+                  <td>{num(v.tfl_m, " m", 3)}</td>
+                  <td>{num(v.lidar_m, " m", 3)}</td>
+                  <td>{v.delta_m == null ? <span className="faint">—</span>
+                    : <span className={`chip ${v.within_tol ? "ok" : "warn"}`}>{v.delta_m.toFixed(3)} m</span>}</td>
+                  <td className="faint">{v.why}</td>
+                </tr>))}
+            </tbody>
+          </table>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>
+          A side where neither sensor reported is <b>not</b> a measured clear road.
+        </div>
+      </>}
+    </div>
+  );
+}
+
 export function Hardware() {
   const { status: s, rf } = useLive();
   const toast = useToast();
@@ -1041,6 +1152,7 @@ export function Hardware() {
           )}
         </div>
         <IdentifyCard />
+        <DiagnosticsCard />
         <IndicatorCard cfg={cfg} patch={patch} />
         <div className="card">
           <div className="spread"><h3>TFT SPI display (240 × 320)</h3>

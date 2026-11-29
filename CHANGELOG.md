@@ -5,6 +5,67 @@ All versions of PROJECT B.A.N.T.A.Y. Each release keeps its own installer folder
 
 ---
 
+## PROJECT BANTAY 1.3.0 — in development
+
+Final integration and stabilization. Development branch `feature/project-bantay-1.3.0`. Nothing in this
+section is released yet, and each stage is listed only once its own tests pass.
+
+### Stage A — sensor accuracy and synchronization (Phases 5 and 6)
+
+- **Fixed the mounting rotation.** `angle_offset_deg` defaulted to 0.0 while the researcher's confirmed value
+  for this unit is 90. At 0 every scan point is rotated onto the wrong side of the vehicle, so a TF-Luna beam
+  compared against the LiDAR lands on nothing and the two sensors look as though they disagree about
+  everything. This is the most likely cause of the measurement problem that opened the 1.3.0 brief. The
+  default is now 90 with the reason written next to it, and the installed app's saved config was corrected
+  (its previous copy is kept as `config.json.bak-2026-11-29`).
+- **New `backend/timing.py`.** Three clocks produce every measurement and they are now kept apart: the Pico's
+  own `ticks_ms`, the host's receive time, and the wall clock used only for storage. `ticks_diff` follows
+  MicroPython's signed-difference rule, so the RP2040 counter wrapping at 2**30 ms no longer looks like a
+  12.4-day jump, and `PicoClock` accumulates differences instead of raw values.
+- **Pico clock offset estimated, not assumed.** `host_t = pico_s + offset + delay` with a delay that is never
+  negative, so the smallest `host_t - pico_s` in a bounded window is the best estimate of the offset. The
+  spread over that window is reported as the timestamp's uncertainty rather than hidden. A `$BOOT` line or a
+  reopened port resets the mapping, because the Pico's counter restarts.
+- **Five freshness states**, as the brief names them: CURRENT, DELAYED, STALE, INVALID, DISCONNECTED, each
+  with a reason the interface can show. A distance is shown only while it is CURRENT or DELAYED. The stale
+  threshold stays at the 0.5 s that 1.0 to 1.2 used, so this release does not quietly change which readings
+  count as live, and a test asserts that.
+- **Lost packets counted per sensor.** A step of more than one in the firmware's own sequence number means
+  that sensor's packets went missing, and the count is reported instead of smoothed over. The counter
+  wrapping at 1000000 is not counted as a million lost packets.
+- **Fusion now refuses an unaligned comparison.** Readings more than `fusion_max_dt_s` apart (0.12 s) get
+  status `unaligned` and are not fused, because an object at 5 m/s moves further in that gap than the
+  agreement tolerance, so the "disagreement" would really be the time difference. A genuine disagreement
+  inside the time limit is still reported as a mismatch: fusion does not get to blame the clock. Nothing is
+  interpolated, because interpolating a distance would invent a reading.
+- **The LiDAR's own timestamp limit is reported.** `Scan.t` is when the revolution *completed*, so a point
+  from the start of the sweep is up to one revolution older. Per-point sweep times are not implemented, and
+  the revolution period is published as the timestamp's uncertainty rather than ignored.
+- **New diagnostic page** (Hardware tab, and `GET /api/diagnostics`). Every clock, every sensor's raw and
+  corrected reading, its three timestamps, its age, its freshness state, its beam direction in the plot frame
+  and its mount in the vehicle frame, its gap to the current revolution, its lost packets, and the remaining
+  per-side difference between the TF-Luna and the LiDAR. Nothing is averaged and nothing is reconciled: where
+  two sensors say different things, both numbers appear, and a side where neither sensor reported is shown as
+  exactly that rather than as a clear road.
+- **Cross-sensor calibration** (Phase 6C). A new `cross` run collects a TF-Luna's raw readings and, at the
+  same time, the nearest LiDAR point inside that sensor's own beam cone from that sensor's own origin
+  (`fusion.beam_range`). Both sensors' statistics, the beam direction, both mount frames, the time gap and
+  the difference are stored side by side in their own column; neither value is adjusted to match the other.
+- **Honesty fixes in the installed app's config.** `ind_electrical_verified` was `true` although the lamp
+  current has never been measured, and `motion_model_enabled` was `true` although the non-ML baseline scores
+  higher. Both are back to `false`, so the app reports the electrical check as PENDING again.
+- Measurement uncertainty is reported as None with a reason until a calibration run exists. No figure is
+  copied out of a datasheet.
+- 68 new tests for timing, freshness and alignment, plus 9 for the diagnostics and cross-sensor endpoints.
+
+### Still to do in 1.3.0
+
+Stages B to G of `docs/AUDIT_1.3.0.md`: the ILI9341 display in the firmware, sound and Traffic Mode work,
+browser and mobile access with authentication, the three simulation scenarios, the offline manual, and the
+benchmarks and release.
+
+---
+
 ## PROJECT BANTAY 1.2 — 2026-11-28
 
 Theme: **detect → track → measure → analyze → warn.** 1.1 could say how far away something was. 1.2 measures

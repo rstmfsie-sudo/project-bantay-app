@@ -93,6 +93,10 @@ class DB:
             self.con.execute("ALTER TABLE detections ADD COLUMN range_fused REAL")
         except sqlite3.OperationalError:
             pass
+        try:   # 1.3.0: the LiDAR side of a cross-sensor run (kind "cross"), as JSON. NULL on every other kind.
+            self.con.execute("ALTER TABLE calib_runs ADD COLUMN cross TEXT")
+        except sqlite3.OperationalError:
+            pass
 
     def _q(self, sql, args=()):
         """Run one statement and fetch its rows INSIDE the lock: the connection is shared by several threads, and
@@ -198,10 +202,15 @@ class DB:
     # ---------------------------------------------------------------- calibration
     CAL_COLS = ["id", "ts", "kind", "sensor", "reference_m", "n", "mean_m", "median_m", "stdev_m", "min_m",
                 "max_m", "error_m", "corrected_m", "duration_s", "environment", "lighting",
-                "target_material", "surface", "notes", "result"]
+                "target_material", "surface", "notes", "result", "cross"]
 
     def add_calib_run(self, row: dict) -> int:
+        """`cross` holds the LiDAR side of a cross-sensor comparison; it is stored as JSON so that the
+        comparison keeps BOTH sensors' own numbers instead of one reconciled value."""
         cols = self.CAL_COLS[1:] + ["raw"]
+        row = dict(row)
+        if isinstance(row.get("cross"), (dict, list)):
+            row["cross"] = json.dumps(row["cross"])
         vals = [row.get(k) for k in self.CAL_COLS[1:]] + [json.dumps(row.get("raw", []))]
         return self._q(f"INSERT INTO calib_runs ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                        vals).lastrowid
@@ -219,6 +228,11 @@ class DB:
         for r in out:
             if with_raw:
                 r["raw"] = json.loads(r["raw"])
+            if r.get("cross"):
+                try:
+                    r["cross"] = json.loads(r["cross"])
+                except (TypeError, ValueError):
+                    pass
         return out
 
     # ---------------------------------------------------------------- field observations
