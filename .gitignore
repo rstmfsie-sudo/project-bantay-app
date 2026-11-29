@@ -9,3 +9,8 @@ app/
 *.spec
 *.tsbuildinfo
 desktop/node_modules/
+
+# Thonny "Save as" leaves a copy named after the board next to main.py. It is a snapshot of whatever
+# version was open at the time, so tracking it invites flashing stale firmware. Real backups of older
+# firmware live in firmware/pico_backup/ with their version in the filename.
+firmware/pico_rangefinders/Raspberry Pi Pico W.py
