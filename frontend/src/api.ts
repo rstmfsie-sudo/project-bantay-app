@@ -287,20 +287,48 @@ export const METHOD_LABEL: Record<string, string> = {
   ml_synthetic: "ML (digital twin)",
 };
 
+/** The per-session CSRF token. The cookie is HttpOnly, so this is the half a cross-site page cannot read;
+ *  the backend refuses any state-changing request without it. Set on sign-in, cleared on sign-out. */
+let csrfToken: string | null = null;
+export function setCsrf(token: string | null) { csrfToken = token; }
+/** Raised when the server says the session is gone, so the shell can show the sign-in screen again. */
+export class NotSignedIn extends Error {}
+
 export async function api<T = any>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...rest } = opts;
+  const headers: Record<string, string> = {};
+  if (json !== undefined) headers["Content-Type"] = "application/json";
+  const method = (rest.method ?? "GET").toUpperCase();
+  if (csrfToken && !["GET", "HEAD", "OPTIONS"].includes(method)) headers["x-bantay-csrf"] = csrfToken;
   const r = await fetch(path, {
     ...rest,
-    headers: json !== undefined ? { "Content-Type": "application/json" } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: json !== undefined ? JSON.stringify(json) : rest.body,
   });
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
-    try { msg = (await r.json()).detail ?? msg; } catch { /* not json */ }
+    let mustChange = false;
+    try { const b = await r.json(); msg = b.detail ?? msg; mustChange = !!b.must_change; } catch { /* not json */ }
+    if (r.status === 401 || (r.status === 403 && mustChange)) throw new NotSignedIn(msg);
     throw new Error(msg);
   }
   return r.json();
 }
+
+/** Who is signed in, plus the honest account of what this login does and does not protect. */
+export type AuthState = {
+  signed_in: boolean; username: string | null; role: string | null; csrf: string | null;
+  must_change_password: boolean;
+  security: {
+    algorithm: string; argon2id: boolean; roles: string[]; users: number; sessions: number;
+    must_change_password: boolean; lan_enabled: boolean; bind: string; cookie: string;
+    covered: string[]; not_covered: string[]; note: string;
+  };
+  addresses: {
+    lan_enabled: boolean; bind: string; port: number; urls: string[]; lan_hosts: string[];
+    restart_required: boolean; note: string; warning: string;
+  };
+};
 
 /** One WebSocket for the whole app. Frames go to a ref (read by the canvas each animation frame), so
  * high-rate scans never force React re-renders; a throttled copy is published for tables. */

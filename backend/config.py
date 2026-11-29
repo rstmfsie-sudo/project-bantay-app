@@ -115,6 +115,20 @@ DEFAULTS = {
     # distances track the sensors, and the radar page, which had no host data because the LiDAR was
     # disconnected and the installed app was still 1.2.0. Set False if the panel is ever changed.
     "lcd_verified": True,
+    # ---- browser and mobile access (Phases 13 and 14) ----
+    # OFF by default, and that is deliberate: until the researcher turns it on, the server binds 127.0.0.1
+    # and nothing but this computer can reach it. Turning it on binds 0.0.0.0, so any device on the same
+    # local network can reach the LOGIN PAGE. The app never configures a firewall or a router, and never
+    # exposes itself to the internet; see docs/HARDWARE.md and backend/auth.py.
+    "web_lan_enabled": False,
+    "web_port": 8765,
+    # Set True only when the researcher actually serves over HTTPS; it marks the session cookie Secure,
+    # which would otherwise stop the cookie working over plain HTTP.
+    "web_https": False,
+    "web_session_hours": 12.0,     # a session is dropped this long after it was created
+    "web_idle_hours": 2.0,         # ...or this long after it was last used
+    "web_login_attempts": 8,       # failed logins per account or address within the window
+    "web_login_window_s": 300.0,
     # freshness thresholds (backend/timing.py). CURRENT is about three TF-Luna samples at 20 Hz; past
     # fresh_stale_s a reading is no longer shown as the situation now. fresh_stale_s keeps the 0.5 s that
     # 1.0 to 1.2 used, so this release does not quietly change which readings count as live.

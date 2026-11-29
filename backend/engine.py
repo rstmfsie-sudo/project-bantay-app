@@ -293,6 +293,45 @@ class Engine:
             if rad is not None:
                 self.rf.send_radar(rad[0], rad[1])
 
+    def lan_addresses(self, cfg=None) -> dict:
+        """Where the interface can be reached, and whether it is actually listening there.
+
+        It only READS the machine's own addresses. It does not open a port, change a firewall rule or
+        configure a router: the brief forbids all three without asking, and nothing here does any of them.
+        """
+        cfg = cfg or self.cfg.get()
+        port = int(cfg["web_port"])
+        lan = bool(cfg["web_lan_enabled"])
+        scheme = "https" if cfg["web_https"] else "http"
+        urls = ["%s://127.0.0.1:%d" % (scheme, port)]
+        hosts = []
+        if lan:
+            import socket
+            try:
+                for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                    ip = info[4][0]
+                    if ip not in hosts and not ip.startswith("127."):
+                        hosts.append(ip)
+            except OSError:
+                pass
+            urls += ["%s://%s:%d" % (scheme, h, port) for h in hosts]
+        return {
+            "lan_enabled": lan,
+            "bind": "0.0.0.0" if lan else "127.0.0.1",
+            "port": port,
+            "urls": urls,
+            "lan_hosts": hosts,
+            "restart_required": True,
+            "note": ("The bind address is read when the server starts, so turning local network access on "
+                     "or off takes effect after the app is restarted. Windows may also ask to allow the "
+                     "app through its firewall the first time; nothing here changes a firewall rule or a "
+                     "router setting."),
+            "warning": ("While this is on, any device on the same network can reach the LOGIN PAGE. Over "
+                        "plain HTTP the password and the session cookie travel in clear, so use it on a "
+                        "network you trust." if lan else
+                        "Off: the server listens on this computer only."),
+        }
+
     def display_state(self, cfg=None) -> dict:
         """Everything the app may honestly say about the ILI9341 panel."""
         cfg = cfg or self.cfg.get()

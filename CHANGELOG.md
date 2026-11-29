@@ -261,10 +261,57 @@ now describes what it does along with its limits. The one bug introduced during 
 frame wiping the whole median window, which defeated the filter - was found and fixed with two regression
 tests.
 
+### Stage D - browser and mobile access, with a login (Phases 13 and 14)
+
+**The app can now be used from a phone, and it is OFF by default.** The server still binds `127.0.0.1`
+until `web_lan_enabled` is turned on, so nothing is reachable from the network until the researcher chooses
+it; a test asserts that default. Turning it on binds `0.0.0.0` and takes effect on the next start, which the
+setting says. **Nothing here opens a firewall port or touches a router**, and the app never exposes itself to
+the internet. The Hardware tab and the sign-in screen show the exact addresses to type on a phone.
+
+**Authentication.** New `backend/auth.py`: Argon2id password hashing (`argon2-cffi`, now a pinned
+dependency, with a stdlib scrypt fallback so a build without the wheel still stores a memory-hard hash),
+server-side sessions with both a lifetime and an idle timeout, per-account **and** per-address rate limiting,
+and the two roles the brief names - ADMINISTRATOR and MONITORING USER.
+
+A password exists only as a hash: there is no clear-text column, no endpoint returns one, and none is written
+to the log or a URL. The first account comes from `BANTAY_INITIAL_ADMIN_PASSWORD`, falling back to the
+brief's bootstrap value, and is marked as needing a change: **every route except the password change and
+logout is refused until it has been replaced**, including the WebSocket.
+
+**One guard, not one per route.** A single middleware decides who may reach what, so a route added later
+cannot be left unprotected by accident. It enforces the session, the forced password change, the role split -
+a MONITORING USER may read and may change nothing - and a per-session CSRF token on every state-changing
+request, which a cross-site page cannot read because the cookie is HttpOnly.
+
+**The WebSocket is not a side door.** It requires the same session and closes with 4401 or 4403 rather than
+streaming to a stranger.
+
+**What the login does NOT protect**, listed in `auth.summary()`, shown on the sign-in screen before anyone
+signs in, and asserted by tests so it cannot quietly disappear: HTTPS is not configured, so on a LAN the
+password and the cookie travel in clear; there is no password reset, no second factor, and no account
+lockout; anyone already on the network can reach the login page while LAN access is on; and none of this has
+had an independent security review. A working login form is not security, and the app says so.
+
+**No lockout, deliberately.** Rate-limit attempts expire on their own and a correct password clears the
+window. A permanent lockout would let a stranger take the researcher's own vehicle monitor away from them.
+
+**Mobile layout.** Under 820 px the sidebar becomes a horizontal strip of icons above the content, the big
+numbers grow rather than shrink, wide tables scroll sideways instead of being squeezed, and inputs use a
+16 px font so iOS does not zoom on focus.
+
+**`.env.example`** is committed as a template with placeholders only - it deliberately does not repeat even
+the bootstrap value - while `.env` and `.env.*` are gitignored.
+
+- 42 new authentication tests, most of them negative: what a signed-out client, a monitoring user, a stale
+  token and an unchanged bootstrap password must not be able to do.
+- Two bugs fixed on the way: `_Result` carried no `rowcount`, so `delete_user` would have raised; and the
+  process-wide rate limiter leaked between tests, which was a test-isolation fault rather than a product one.
+
 ### Still to do in 1.3.0
 
-Stages D to G of `docs/AUDIT_1.3.0.md`: browser and mobile access with authentication, the three
-simulation scenarios, the offline manual, and the benchmarks and release.
+Stages E to G of `docs/AUDIT_1.3.0.md`: the three simulation scenarios, the offline manual, and the
+benchmarks and release.
 
 Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
 researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.

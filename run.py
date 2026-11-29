@@ -45,4 +45,9 @@ url = f"http://127.0.0.1:{args.port}"
 if engine.cfg.get()["open_browser"] and not args.no_browser:
     threading.Timer(1.5, webbrowser.open, (url,)).start()
 print(f"BANTAY LiDAR running at {url}  (Ctrl+C to stop)")
-uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="warning")
+# 127.0.0.1 unless local network access was turned on in Settings; see backend/auth.py for what that
+# exposes. Nothing here opens a firewall port.
+from backend.config import Config as _Cfg
+_host = "0.0.0.0" if _Cfg().get().get("web_lan_enabled") else "127.0.0.1"
+print(f"listening on {_host}:{args.port}")
+uvicorn.run(app, host=_host, port=args.port, log_level="warning")

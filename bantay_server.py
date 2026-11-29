@@ -21,7 +21,12 @@ def main():
     import uvicorn
     from backend.app import app, engine
 
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_config=None, log_level="warning"))
+    # 127.0.0.1 unless the researcher turned local network access on in Settings. Read once at startup,
+    # which is why that setting reports that a restart is needed. Nothing here touches a firewall.
+    from backend.config import Config
+    _host = "0.0.0.0" if Config().get().get("web_lan_enabled") else "127.0.0.1"
+    logging.getLogger("bantay").info("listening on %s:%d", _host, PORT)
+    server = uvicorn.Server(uvicorn.Config(app, host=_host, port=PORT, log_config=None, log_level="warning"))
     engine.on_exit = lambda: setattr(server, "should_exit", True)
 
     def parent_gone():

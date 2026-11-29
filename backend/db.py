@@ -24,6 +24,13 @@ CREATE TABLE IF NOT EXISTS alerts (
   side TEXT, nearest_m REAL, sensor TEXT, traffic_mode INTEGER, reasons TEXT, sides TEXT);
 CREATE INDEX IF NOT EXISTS ix_alert_ts ON alerts(ts);
 
+-- Web interface accounts. `hash` is an Argon2id (or stdlib scrypt) hash and is the ONLY form a password is
+-- ever stored in: there is no clear-text column, and no endpoint returns this one. `must_change` is set on
+-- the bootstrap account and blocks every route but the password change until it is cleared.
+CREATE TABLE IF NOT EXISTS users (
+  username TEXT PRIMARY KEY, hash TEXT NOT NULL, role TEXT NOT NULL,
+  created REAL NOT NULL, changed REAL, last_login REAL, must_change INTEGER NOT NULL DEFAULT 0);
+
 -- Calibration runs AND field tests (kind tells them apart). `raw` keeps every original reading: a
 -- correction is never written back over a measurement.
 CREATE TABLE IF NOT EXISTS calib_runs (
@@ -69,8 +76,8 @@ DET_COLS = ["id", "ts", "track_id", "category", "method", "confidence", "model_v
 
 
 class _Result:
-    def __init__(self, rows, lastrowid):
-        self.rows, self.lastrowid = rows, lastrowid
+    def __init__(self, rows, lastrowid, rowcount=-1):
+        self.rows, self.lastrowid, self.rowcount = rows, lastrowid, rowcount
 
     def fetchall(self):
         return self.rows
@@ -105,7 +112,7 @@ class DB:
             cur = self.con.execute(sql, args)
             rows = cur.fetchall()
             self.con.commit()
-            return _Result(rows, cur.lastrowid)
+            return _Result(rows, cur.lastrowid, cur.rowcount)
 
     def add_detection(self, d: dict):
         self._q(f"INSERT INTO detections ({','.join(DET_COLS[1:])}) VALUES ({','.join('?' * (len(DET_COLS) - 1))})",
@@ -234,6 +241,47 @@ class DB:
                 except (TypeError, ValueError):
                     pass
         return out
+
+    # ---------------------------------------------------------------- web accounts
+    USER_COLS = ["username", "role", "created", "changed", "last_login", "must_change"]
+
+    def user_count(self) -> int:
+        return int(self._q("SELECT COUNT(*) FROM users").fetchone()[0])
+
+    def add_user(self, username: str, pw_hash: str, role: str, must_change: bool = False) -> None:
+        self._q("INSERT INTO users (username, hash, role, created, must_change) VALUES (?, ?, ?, ?, ?)",
+                (username, pw_hash, role, time.time(), 1 if must_change else 0))
+
+    def user(self, username: str) -> dict | None:
+        """The full record INCLUDING the hash. Only auth code may call this; no endpoint returns it."""
+        row = self._q("SELECT username, hash, role, created, changed, last_login, must_change "
+                      "FROM users WHERE username = ?", (username,)).fetchone()
+        if row is None:
+            return None
+        rec = dict(zip(["username", "hash", "role", "created", "changed", "last_login", "must_change"], row))
+        rec["must_change"] = bool(rec["must_change"])
+        return rec
+
+    def users(self) -> list[dict]:
+        """Every account WITHOUT its hash, which is what the interface is allowed to see."""
+        rows = self._q(f"SELECT {','.join(self.USER_COLS)} FROM users ORDER BY created").fetchall()
+        out = [dict(zip(self.USER_COLS, r)) for r in rows]
+        for r in out:
+            r["must_change"] = bool(r["must_change"])
+        return out
+
+    def set_password(self, username: str, pw_hash: str) -> None:
+        self._q("UPDATE users SET hash = ?, changed = ?, must_change = 0 WHERE username = ?",
+                (pw_hash, time.time(), username))
+
+    def touch_login(self, username: str) -> None:
+        self._q("UPDATE users SET last_login = ? WHERE username = ?", (time.time(), username))
+
+    def set_role(self, username: str, role: str) -> None:
+        self._q("UPDATE users SET role = ? WHERE username = ?", (role, username))
+
+    def delete_user(self, username: str) -> int:
+        return self._q("DELETE FROM users WHERE username = ?", (username,)).rowcount
 
     # ---------------------------------------------------------------- field observations
     OBS_COLS = ["id", "ts", "sensor", "side", "measured_m", "measured_raw_m", "measured_prev_m",

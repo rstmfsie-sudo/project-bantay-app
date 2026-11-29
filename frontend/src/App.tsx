@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, AudioCtx, fmt, LEVEL_NAME, LiveCtx, lidarState, NavCtx, Status, Toast, ToastCtx, useLiveConnection } from "./api";
+import { api, AudioCtx, AuthState, fmt, LEVEL_NAME, LiveCtx, lidarState, NavCtx, setCsrf, Status, Toast, ToastCtx, useLiveConnection } from "./api";
 import { Analytics, DatasetManager, Detection, DigitalTwin, Hardware, History, MachineLearning, ModeBar, Overview, Settings, Tracking } from "./views/Views";
 import { useAlertSound } from "./alerts";
 import LiveScan from "./views/LiveScan";
 import VehicleView from "./views/VehicleView";
 import Calibration from "./views/Calibration";
+import SignIn from "./SignIn";
 
 const I = (d: string) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
@@ -108,6 +109,27 @@ function Boot({ onDone }: { onDone: () => void }) {
 }
 
 export default function App() {
+  /** Authentication gate. The backend already refuses every route without a session, so the shell shows the
+   *  sign-in screen INSTEAD of the app rather than a half-live interface. `null` means "not asked yet", so
+   *  nothing flashes on screen before the answer arrives. */
+  const [auth, setAuth] = useState<AuthState | null>(null);
+  const [authErr, setAuthErr] = useState<string | null>(null);
+  const loadAuth = useCallback(async () => {
+    try {
+      const a = await api<AuthState>("/api/auth/state");
+      setCsrf(a.csrf);
+      setAuth(a);
+      setAuthErr(null);
+    } catch (e) { setAuthErr((e as Error).message); }
+  }, []);
+  useEffect(() => { void loadAuth(); }, [loadAuth]);
+  // The server drops a session on expiry, on logout elsewhere and on a password change, so the shell
+  // re-checks periodically and falls back to the sign-in screen when it has gone.
+  useEffect(() => {
+    const h = setInterval(() => { void loadAuth(); }, 60_000);
+    return () => clearInterval(h);
+  }, [loadAuth]);
+
   const live = useLiveConnection();
   const [booted, setBooted] = useState(false);
   const [view, setView] = useState(() => location.hash.slice(1) || localStorage.getItem("view") || "overview");
@@ -156,6 +178,22 @@ export default function App() {
   const V = { overview: Overview, vehicle: VehicleView, live: LiveScan, detection: Detection, tracking: Tracking, analytics: Analytics,
     history: History, dataset: DatasetManager, twin: DigitalTwin, ml: MachineLearning, hardware: Hardware,
     calibration: Calibration, settings: Settings }[page.id]!;
+
+  // Nothing of the application is rendered until there is a session, and nothing but the password change
+  // while the starting password is still in place. The WebSocket is not opened either: the server would
+  // close it with 4401/4403 anyway.
+  if (auth === null) {
+    return (
+      <div className="auth-wrap">
+        <div className="faint" style={{ fontSize: 12 }}>
+          {authErr ? `Cannot reach the server: ${authErr}` : "Starting…"}
+        </div>
+      </div>
+    );
+  }
+  if (!auth.signed_in || auth.must_change_password) {
+    return <SignIn state={auth} onDone={setAuth} />;
+  }
 
   return (
     <LiveCtx.Provider value={live}>
@@ -212,6 +250,12 @@ export default function App() {
               <span>{s?.ml.active && s.ml.available ? `Random Forest · ${s.ml.meta?.training_data === "real" ? "real labels" : "digital twin"}`
                 : s?.nn?.active && s.nn.available ? `Neural network · ${s.nn.meta?.training_data === "real" ? "real labels" : "digital twin"}` : "Shape rules"}</span>
               <span className="mono">up {s ? fmt.dur(s.uptime_s) : "—"}</span>
+              <span title={`Signed in as ${auth.username} (${auth.role})`}>{auth.username}</span>
+              <button className="btn sm" onClick={async () => {
+                try { await api("/api/auth/logout", { method: "POST" }); } catch { /* already gone */ }
+                setCsrf(null);
+                await loadAuth();
+              }}>Sign out</button>
             </footer>
           </div>
         </div>

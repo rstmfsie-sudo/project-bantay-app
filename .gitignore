@@ -14,3 +14,8 @@ desktop/node_modules/
 # version was open at the time, so tracking it invites flashing stale firmware. Real backups of older
 # firmware live in firmware/pico_backup/ with their version in the filename.
 firmware/pico_rangefinders/Raspberry Pi Pico W.py
+
+# Real environment files. .env.example is the committed template; .env is yours and is never committed.
+.env
+.env.*
+!.env.example

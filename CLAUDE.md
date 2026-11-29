@@ -115,3 +115,17 @@ Only then report the change as done.
   lit the LEFT lamp while the left side was clear at 2.80 m, which read as the sides being swapped. The rear
   warning still reaches the display pages, the GP20 status LED, the app level and the sound. The LAMPS ARE
   DRIVEN BY THE FIRMWARE, so this needs a re-upload to take effect.
+
+## Version 1.3.0: the web interface
+- Every `/api` route and the WebSocket need a session. One middleware in `backend/app.py` (`guard`) enforces
+  the session, the forced bootstrap-password change, the role split and the CSRF token, so a new route is
+  protected by default. Do not add per-route auth checks; extend `PUBLIC` / `DURING_MUST_CHANGE` instead.
+- Tests sign in through `tests/conftest.py` `sign_in(client)`, which also clears the shared rate limiters.
+  **Never add a flag that disables authentication** - the tests would stop exercising the guard.
+- `web_lan_enabled` is False, so the server binds `127.0.0.1`. True binds `0.0.0.0` and needs a restart.
+  Never open a firewall port, configure a router or expose the app to the internet; ask first.
+- Passwords: Argon2id via `argon2-cffi`, stdlib scrypt fallback. A password is stored only as a hash and is
+  never logged, returned or put in a URL. `BANTAY_INITIAL_ADMIN_PASSWORD` seeds the first account, which is
+  forced to change it. `.env` is gitignored; `.env.example` holds placeholders only.
+- `auth.summary()` lists what the login does NOT cover and is shown in the interface. Keep it honest: if a
+  gap is closed, move the line; do not delete it silently.

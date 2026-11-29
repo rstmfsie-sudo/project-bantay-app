@@ -123,7 +123,9 @@ def test_segments_feature_counts_gaps():
 def test_api_smoke():
     from fastapi.testclient import TestClient
     from backend.app import app
+    from conftest import sign_in
     with TestClient(app) as cl:
+        sign_in(cl)
         s = cl.get("/api/status").json()
         assert "lidar" in s and s["lidar"]["state"] in {"disconnected", "connecting", "error", "scanning"}
         assert cl.patch("/api/config", json={"nope": 1}).status_code == 400

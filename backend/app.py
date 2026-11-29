@@ -3,31 +3,207 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import hmac
 import io
 import json
+import logging
 import time
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import calibration
+from . import auth, calibration
 from .classify import CATEGORIES, ML_FEATURES
 from .config import DATA, ROOT
 from .engine import Engine
 
 engine = Engine()
+sessions = auth.Sessions()
+_by_user = auth.RateLimiter()
+_by_addr = auth.RateLimiter()
+COOKIE = "bantay_session"
+log = logging.getLogger("bantay.auth")
+
+
+def _limits(cfg=None):
+    """Keep the limiter and session lifetimes in step with Settings, without a restart."""
+    cfg = cfg or engine.cfg.get()
+    for rl in (_by_user, _by_addr):
+        rl.limit, rl.window_s = int(cfg["web_login_attempts"]), float(cfg["web_login_window_s"])
+    sessions.ttl_s = float(cfg["web_session_hours"]) * 3600
+    sessions.idle_s = float(cfg["web_idle_hours"]) * 3600
+
+
+def ensure_bootstrap_account() -> dict:
+    """Create the single administrator on first run, from BANTAY_INITIAL_ADMIN_PASSWORD.
+
+    The password is hashed immediately and `must_change` is set, so the bootstrap value cannot survive a
+    first login. It is never stored in clear and never written to the log.
+    """
+    if engine.db.user_count():
+        return {"created": False}
+    pw, source = auth.initial_password()
+    engine.db.add_user("admin", auth.hash_password(pw), auth.ADMIN, must_change=True)
+    log.warning("Created the 'admin' account from %s. It must be changed at first login.", source)
+    return {"created": True, "username": "admin", "source": source}
 
 
 @asynccontextmanager
 async def lifespan(_app):
+    ensure_bootstrap_account()
+    _limits()
     engine.start()
     yield
 
 
 app = FastAPI(title="BANTAY LiDAR", docs_url="/api/docs", lifespan=lifespan)
+
+# Reachable without a session. Everything else needs one, including the WebSocket.
+PUBLIC = ("/api/auth/login", "/api/auth/state", "/api/auth/logout")
+# Reachable while the bootstrap password still has to be changed.
+DURING_MUST_CHANGE = ("/api/auth/password", "/api/auth/logout", "/api/auth/state")
+# A MONITORING USER may read. Writing - hardware, calibration, thresholds, accounts, models - needs ADMIN.
+READ_METHODS = ("GET", "HEAD", "OPTIONS")
+
+
+def current(request: Request) -> dict | None:
+    return sessions.get(request.cookies.get(COOKIE))
+
+
+def require(request: Request) -> dict:
+    s = current(request)
+    if s is None:
+        raise HTTPException(401, "Sign in to use BANTAY")
+    return s
+
+
+def require_admin(request: Request) -> dict:
+    s = require(request)
+    if s["role"] not in auth.WRITE_ROLES:
+        raise HTTPException(403, "A monitoring user cannot change this. Sign in as an administrator.")
+    return s
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    """ONE place decides who may reach what, so a new route cannot be left unprotected by accident."""
+    path = request.url.path
+    if not path.startswith("/api/") or path in PUBLIC or path.startswith("/api/docs") \
+            or path.startswith("/api/openapi"):
+        return await call_next(request)
+    s = current(request)
+    if s is None:
+        return JSONResponse({"detail": "Sign in to use BANTAY"}, status_code=401)
+    user = engine.db.user(s["username"])
+    if user and user["must_change"] and path not in DURING_MUST_CHANGE:
+        return JSONResponse({"detail": "Change the bootstrap password before using the rest of the app",
+                             "must_change": True}, status_code=403)
+    if request.method not in READ_METHODS:
+        if s["role"] not in auth.WRITE_ROLES:
+            return JSONResponse({"detail": "A monitoring user cannot change this."}, status_code=403)
+        # CSRF: a browser sends the cookie by itself, so a state-changing request must also carry the
+        # per-session token, which a cross-site page cannot read.
+        sent = request.headers.get("x-bantay-csrf")
+        if not sent:
+            return JSONResponse({"detail": "Missing session token. Reload the page."}, status_code=403)
+        if not hmac.compare_digest(sent, s["csrf"]):
+            return JSONResponse({"detail": "Stale session token. Reload the page."}, status_code=403)
+    return await call_next(request)
+
+
+def _cookie(resp: Response, token: str, cfg: dict) -> None:
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", secure=bool(cfg["web_https"]),
+                    max_age=int(float(cfg["web_session_hours"]) * 3600), path="/")
+
+
+class Login(BaseModel):
+    username: str = "admin"
+    password: str = ""
+
+
+class NewPassword(BaseModel):
+    current_password: str = ""
+    new_password: str = ""
+
+
+@app.get("/api/auth/state")
+def auth_state(request: Request):
+    """Who is signed in, and what this login does and does not protect. Safe without a session."""
+    cfg = engine.cfg.get()
+    s = current(request)
+    user = engine.db.user(s["username"]) if s else None
+    return {
+        "signed_in": s is not None,
+        "username": s["username"] if s else None,
+        "role": s["role"] if s else None,
+        "csrf": s["csrf"] if s else None,
+        "must_change_password": bool(user and user["must_change"]),
+        "security": auth.summary(cfg, engine.db.user_count(), sessions.count(),
+                                 bool(user and user["must_change"])),
+        "addresses": engine.lan_addresses(cfg),
+    }
+
+
+@app.post("/api/auth/login")
+def login(b: Login, request: Request, response: Response):
+    cfg = engine.cfg.get()
+    _limits(cfg)
+    addr = (request.client.host if request.client else "?") or "?"
+    name = (b.username or "").strip().lower()[:64]
+    for rl, key in ((_by_addr, addr), (_by_user, name)):
+        ok, wait = rl.check(key)
+        if not ok:
+            raise HTTPException(429, f"Too many attempts. Try again in {int(wait) + 1} s.")
+    user = engine.db.user(name)
+    if user is None or not auth.verify_password(user["hash"], b.password):
+        _by_addr.record_failure(addr)
+        _by_user.record_failure(name)
+        # One message for both cases: different wording would reveal whether the account exists.
+        raise HTTPException(401, "Wrong username or password")
+    _by_addr.clear(addr)
+    _by_user.clear(name)
+    engine.db.touch_login(name)
+    token = sessions.create(name, user["role"])
+    _cookie(response, token, cfg)
+    return {"signed_in": True, "username": name, "role": user["role"],
+            "csrf": sessions.get(token)["csrf"], "must_change_password": bool(user["must_change"])}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response):
+    sessions.drop(request.cookies.get(COOKIE))
+    response.delete_cookie(COOKIE, path="/")
+    return {"signed_in": False}
+
+
+@app.post("/api/auth/password")
+def change_password(b: NewPassword, request: Request, response: Response):
+    s = require(request)
+    user = engine.db.user(s["username"])
+    if user is None:
+        raise HTTPException(401, "Sign in again")
+    if not auth.verify_password(user["hash"], b.current_password):
+        raise HTTPException(401, "The current password is wrong")
+    problem = auth.password_problem(b.new_password)
+    if problem:
+        raise HTTPException(400, problem)
+    engine.db.set_password(s["username"], auth.hash_password(b.new_password))
+    # Every session of this account goes, including this one: a password change must not leave an older
+    # browser signed in.
+    sessions.drop_user(s["username"])
+    token = sessions.create(s["username"], user["role"])
+    _cookie(response, token, engine.cfg.get())
+    return {"changed": True, "username": s["username"], "csrf": sessions.get(token)["csrf"],
+            "must_change_password": False}
+
+
+@app.get("/api/auth/users")
+def list_users(_s: dict = Depends(require_admin)):
+    """Accounts without their hashes. Administrator only."""
+    return engine.db.users()
 
 
 def csv_response(rows: list[dict], cols: list[str], name: str):
@@ -645,6 +821,16 @@ def set_validated(body: dict):
 # ---------------------------------------------------------------- live
 @app.websocket("/ws")
 async def ws(sock: WebSocket):
+    # The live stream is the whole application, so it needs the same session as every other route. A
+    # WebSocket cannot send a 401 before accepting, so the close code says why.
+    s = sessions.get(sock.cookies.get(COOKIE))
+    if s is None:
+        await sock.close(code=4401)          # 4401: application-level "unauthenticated"
+        return
+    user = engine.db.user(s["username"])
+    if user and user["must_change"]:
+        await sock.close(code=4403)          # 4403: signed in, but the bootstrap password must change first
+        return
     await sock.accept()
     seq, last_status, alert_seq, last_rf = -1, 0.0, -1, 0.0
     try:

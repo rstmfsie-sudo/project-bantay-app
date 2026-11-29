@@ -13,7 +13,10 @@ from backend.app import app, engine
 
 @pytest.fixture()
 def cl():
+    """An ADMINISTRATOR client. Every /api route needs a session, so the fixture signs one in."""
+    from conftest import sign_in
     with TestClient(app) as c:
+        sign_in(c)
         yield c
 
 
