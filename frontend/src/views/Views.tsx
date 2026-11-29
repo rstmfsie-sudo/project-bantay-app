@@ -1075,6 +1075,10 @@ export function DisplayCard() {
       </div>
       <div className="faint" style={{ fontSize: 11.5, marginTop: 8 }}>{d.note}</div>
       <div className="faint" style={{ fontSize: 11.5, marginTop: 4 }}>{d.verification}</div>
+      {!!d.not_verified?.length && (
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 4 }}>
+          Still unverified: {d.not_verified.join("; ")}.
+        </div>)}
       <div className="faint" style={{ fontSize: 11.5, marginTop: 4 }}>{d.buzzer}</div>
     </div>
   );

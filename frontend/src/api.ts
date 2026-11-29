@@ -181,6 +181,8 @@ export type DisplayState = {
   reported: { page: string; ok: boolean; frames: number; errors: number; error: string; t: number } | null;
   sent: Record<string, { lines: number; last_t: number | null }>;
   bench_verified: string; verified: boolean; verification: string; note: string; buzzer: string;
+  /** What a passed physical test did NOT cover. Empty while nothing has been verified at all. */
+  not_verified?: string[];
 };
 export type Freshness = "CURRENT" | "DELAYED" | "STALE" | "INVALID" | "DISCONNECTED";
 export const FRESHNESS_TONE: Record<Freshness, "ok" | "warn" | "bad" | ""> = {

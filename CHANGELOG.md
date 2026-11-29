@@ -115,6 +115,38 @@ starts; it does not show what margin is left.
 - Two layout bugs found by the tests and fixed before any upload: fields that ran off the bottom of the
   320 px panel, and a frame counter that outgrew the 240 px width after a few hours at 20 Hz.
 
+### Stage B bench results and the rear-lamp fix (2026-11-29)
+
+**PHYSICAL BENCH TEST OF FIRMWARE 3.0 — PASSED, in part.** The researcher uploaded 3.0 and observed: the
+panel lit with upright, legible text and correct colours; the four pages rotated on their own; and all three
+TF-Luna sensors and both indicator lamps kept working while the display was drawing. The app confirmed the
+Pico reporting firmware **3.0**, the link connected, 8074 lines good against 165 bad (2 %, against 63 % bad
+under the mismatched 2.1), and all three sensors reading `OK`. **The left sensor on GP8/9 survived**, which
+is the evidence that creating SPI1 before UART1 does not steal it.
+
+**NOT verified:** that the on-screen distances track the sensors, and the radar page, which had no host data
+because the LiDAR was disconnected and the running app was still the installed 1.2.0 build. The panel's
+current and the 3.3 V headroom with everything drawing remain unmeasured.
+
+**Bug found on the bench: the rear sensor was lighting a side lamp.** The rear TF-Luna sat 0.45 m from a
+wall. Through 1.2 the rear could *raise* either side lamp, and a rear CRITICAL was forced onto both lamps so
+that it could never be hidden. So the LEFT lamp went red while the display correctly showed the left side
+clear at 2.80 m — and because the right sensor was the genuinely close one at 0.13 m, the pair read as though
+the two sides were wired to the wrong lamps.
+
+**The rear is now off the side lamps.** `ind_rear_mode` defaults to `"off"`, and `"off"` now means off at
+every level, CRITICAL included. The two lamps exist to answer *which side*, and a rear warning on them
+answers it wrongly. The rear warning is not lost: it is still on the display's MAIN and PROXIMITY pages, on
+the Pico's GP20 status LED, which uses the overall level, in the app's own alert level and in the audible
+warning. Setting `ind_rear_mode` to `"both"` or `"alternate"` puts it back on both lamps deliberately.
+
+This reverses a 1.2 decision, and the test that asserted the old behaviour now asserts the new one with the
+reason written next to it. A regression test reproduces the exact bench reading — right 0.13 m, left 2.80 m,
+rear 0.45 m — and requires the left lamp to be GREEN.
+
+**The lamps are driven by the Pico, not by the app**, so this fix only takes effect once firmware 3.0 is
+uploaded again. Changing the app's setting alone does not change what the lamps do.
+
 ### Still to do in 1.3.0
 
 Stages C to G of `docs/AUDIT_1.3.0.md`: sound and Traffic Mode work, browser and mobile access with

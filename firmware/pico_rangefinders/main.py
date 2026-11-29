@@ -122,7 +122,7 @@ OUTPUTS_ENABLED = True
 LAMP_PINS = (("left_red", 0), ("left_yellow", 1), ("left_green", 2),
              ("right_red", 3), ("right_yellow", 6), ("right_green", 7))
 IND_BLINK_MS = {1: 500, 2: 0, 3: 100}       # yellow blinks, red steady, critical red rapid (0 = steady)
-IND_REAR_MODE = "alternate"                 # both | alternate | off
+IND_REAR_MODE = "off"                       # both | alternate | off ("off" = off at every level)
 TEST_HOLD_MS = 5000                         # a $TEST override expires, so a lamp is never left on
 
 
@@ -239,13 +239,17 @@ def lamp_blink(level, now_ms, phase=0):
 def lamp_plan(level_l, level_r, level_b, valid_l, valid_r, valid_b, now_ms, rear_mode=IND_REAR_MODE):
     """Colour and on/off for both indicator lamps. Mirrors backend/indicators.py plan().
 
-    Priority is absolute: the higher level wins and the rear pattern can only RAISE a lamp. A lamp with no
-    valid data is OFF, never GREEN, because "safe" would be a claim its data does not support. A rear
-    CRITICAL is always shown on both lamps whatever the rear pattern setting is.
+    STRICT SIDE CORRESPONDENCE: the left lamp follows the LEFT TF-Luna (UART1, GP8/9) and the right lamp
+    follows the RIGHT TF-Luna (UART0, GP16/17). Within a side the higher level wins, and a lamp with no
+    valid data is OFF, never GREEN, because "safe" would be a claim its data does not support.
+
+    THE REAR SENSOR IS OFF THE SIDE LAMPS by default, and "off" means off at every level including
+    CRITICAL. Until 1.3.0 a rear CRITICAL was forced onto both lamps; on the bench that lit the LEFT lamp
+    red from a rear wall 0.45 m away while the left side was genuinely clear, which read as the two sides
+    being wired the wrong way round. The rear still reaches the display pages and the GP20 status LED,
+    which uses the overall level.
     """
     mode = rear_mode if valid_b else "off"
-    if level_b >= 3:
-        mode = "both" if rear_mode == "off" else rear_mode
     out = {}
     for i, (lamp, level, valid) in enumerate((("left", level_l, valid_l), ("right", level_r, valid_r))):
         source = lamp

@@ -25,6 +25,12 @@ def test_each_level_has_its_own_colour(level, color):
     assert p["left"]["color"] == color
 
 
+def test_the_default_keeps_the_rear_off_the_side_lamps():
+    """The two lamps answer "which side", so by default only their own sensor drives them."""
+    from backend.config import DEFAULTS
+    assert DEFAULTS["ind_rear_mode"] == "off"
+
+
 def test_critical_is_a_rapid_red_blink_and_danger_is_steady_red():
     crit = [ind.plan(sides(left=3), ms, CFG)["left"]["on"] for ms in range(0, 400, 20)]
     assert any(crit) and not all(crit), "CRITICAL must blink"
@@ -73,6 +79,7 @@ def test_enabled_outputs_drive_the_expected_pin():
 
 # ----------------------------------------------------------------- rear behaviour and priority
 def test_a_rear_warning_shows_on_both_lamps():
+    """Only when the researcher asks for it: the default keeps the rear off the side lamps."""
     p = ind.plan(sides(left=0, right=0, rear=1), 0, dict(CFG, ind_rear_mode="both"))
     assert p["left"]["color"] == ind.YELLOW and p["right"]["color"] == ind.YELLOW
     assert p["left"]["source"] == "rear" and p["right"]["source"] == "rear"
@@ -85,27 +92,53 @@ def test_the_alternate_rear_pattern_lights_the_two_lamps_out_of_phase():
     assert any(a != b for a, b in pairs), "alternate mode must not light both lamps together"
 
 
-def test_rear_mode_off_leaves_a_non_critical_rear_warning_off_the_lamps():
+def test_rear_mode_off_leaves_a_rear_warning_off_the_lamps():
     p = ind.plan(sides(left=0, rear=1, valid=True), 0, dict(CFG, ind_rear_mode="off"))
     assert p["left"]["source"] == "left" and p["left"]["color"] == ind.GREEN
 
 
-def test_a_rear_critical_is_shown_even_when_the_rear_pattern_is_off():
+def test_a_rear_critical_stays_off_the_side_lamps_while_the_rear_pattern_is_off():
+    """Changed in 1.3.0. Through 1.2 a rear CRITICAL was forced onto both lamps so it could not be hidden.
+
+    On the bench that was worse than hiding it: see test_the_bench_case_that_read_as_swapped_sides below.
+    The rear is still reported in `rear_level`, on the display pages and on the Pico's status LED.
+    """
     p = ind.plan(sides(left=0, right=0, rear=3), 0, dict(CFG, ind_rear_mode="off"))
-    assert p["left"]["level"] == 3 and p["right"]["level"] == 3
-    assert p["rear_mode"] == "both", "a rear CRITICAL is never hidden by the rear pattern setting"
+    assert p["left"]["level"] == 0 and p["right"]["level"] == 0
+    assert p["rear_mode"] == "off"
+    assert p["rear_level"] == 3, "the rear level is still reported, just not on the side lamps"
 
 
-def test_a_lower_priority_side_event_cannot_overwrite_a_rear_critical():
+def test_each_lamp_follows_its_own_side_even_during_a_rear_critical():
     p = ind.plan(sides(left=1, right=2, rear=3), 0, CFG)
-    assert p["left"]["level"] == 3 and p["right"]["level"] == 3
-    assert p["left"]["color"] == ind.RED and p["right"]["color"] == ind.RED
+    assert (p["left"]["level"], p["left"]["source"]) == (1, "left")
+    assert (p["right"]["level"], p["right"]["source"]) == (2, "right")
+
+
+def test_the_bench_case_that_read_as_swapped_sides():
+    """The exact 2026-11-29 bench reading: right 0.13 m, left 2.80 m, rear 0.45 m.
+
+    The rear raising the left lamp to red, beside a left side that was genuinely clear, made the pair look
+    as though the sensors were wired to the wrong lamps. The left lamp must be GREEN here.
+    """
+    p = ind.plan(sides(left=0, right=3, rear=3), 0, CFG)
+    assert p["left"]["color"] == ind.GREEN, "a clear left side must not be red because of the rear sensor"
+    assert p["right"]["color"] == ind.RED
+    assert p["left"]["source"] == "left" and p["right"]["source"] == "right"
 
 
 def test_a_side_critical_outranks_a_rear_warning_on_that_lamp():
-    p = ind.plan(sides(left=3, right=0, rear=1), 0, CFG)
+    """Still true wherever the rear is deliberately put back on the lamps."""
+    cfg = dict(CFG, ind_rear_mode="both")
+    p = ind.plan(sides(left=3, right=0, rear=1), 0, cfg)
     assert p["left"]["level"] == 3 and p["left"]["source"] == "left"
     assert p["right"]["level"] == 1 and p["right"]["source"] == "rear"
+
+
+def test_the_rear_can_still_be_put_back_on_both_lamps_on_purpose():
+    p = ind.plan(sides(left=0, right=0, rear=2), 0, dict(CFG, ind_rear_mode="both"))
+    assert p["left"]["color"] == ind.RED and p["right"]["color"] == ind.RED
+    assert p["left"]["source"] == "rear" and p["right"]["source"] == "rear"
 
 
 def test_the_rear_pattern_can_only_raise_a_lamp():

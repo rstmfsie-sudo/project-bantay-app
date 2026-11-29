@@ -305,10 +305,22 @@ class Engine:
             "bench_verified": ("The pins, the 40 MHz speed, MADCTL 0x08 and the init sequence come from "
                                "firmware/bench/bantay_tft_lamp_test.py, which the researcher ran "
                                "successfully on this display."),
-            "verified": False,
-            "verification": ("PENDING: the combined 3.0 firmware has not yet been run on the Pico. Upload "
-                             "firmware/pico_rangefinders/main.py with Thonny and check that this card "
-                             "reports firmware 3.0 and a drawing panel."),
+            # What was actually observed, and what was not. A physical test of part of the panel is not a
+            # physical test of all of it.
+            "verified": bool(cfg["lcd_verified"]),
+            "verification": (
+                "PHYSICAL BENCH TEST PASSED 2026-11-29 on firmware 3.0: the panel lit with upright, "
+                "legible text and correct colours, the pages rotated on their own, and all three TF-Luna "
+                "sensors and both indicator lamps kept working while it was drawing. NOT yet checked: that "
+                "the on-screen distances track the sensors, and the radar page, which had no host data "
+                "because the LiDAR was disconnected and the running app was still 1.2.0."
+                if cfg["lcd_verified"] else
+                "PENDING: upload firmware/pico_rangefinders/main.py with Thonny and check that this card "
+                "reports firmware 3.0 and a drawing panel."),
+            "not_verified": ([] if not cfg["lcd_verified"] else
+                             ["the on-screen distances tracking the real sensors",
+                              "the radar page with live host data",
+                              "the panel's current and the 3.3 V headroom with everything drawing"]),
             "note": ("The Pico has no LiDAR, so the radar page shows only what the app sends it. Without a "
                      "fresh frame it says NO HOST DATA and draws nothing."),
             "buzzer": ("removed in firmware 3.0: GP15 is the display backlight. The researcher confirmed on "

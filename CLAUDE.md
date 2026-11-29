@@ -96,5 +96,14 @@ Only then report the change as done.
   and `$RAD`. The Pico computes warnings from its own TF-Luna readings so they survive the PC being unplugged.
 - The Pico has no LiDAR. Its radar page draws only `$RAD` sectors the app sends (36 sectors, 10°, 2 Hz) and
   says NO HOST DATA when none is fresh. A sector with no return is 0 and nothing is drawn there.
-- The display is NOT verified: the combined 3.0 firmware has never run on the Pico. Panel current, backlight
-  current and the 3.3 V headroom with all sensors and lamps drawing are all **unmeasured**.
+- **Firmware 3.0 passed a physical bench test on 2026-11-29**: the panel lit with upright text and correct
+  colours, the pages rotated, and all three sensors and both lamps kept working while it drew. The app saw
+  firmware 3.0, 8074 good lines against 165 bad, and all three sensors `OK` - including the LEFT sensor on
+  GP8/9, which proves the SPI1-before-UART1 order does not steal it. `lcd_verified` is True because of that
+  run. Still NOT verified: the on-screen distances tracking the sensors, the radar page with live data, and
+  the panel current and 3.3 V headroom, which are **unmeasured**.
+- **The rear sensor no longer drives the side lamps.** `ind_rear_mode` defaults to `"off"` and `"off"` now
+  means off at every level including CRITICAL, reversing a 1.2 rule. On the bench a rear reading at 0.45 m
+  lit the LEFT lamp while the left side was clear at 2.80 m, which read as the sides being swapped. The rear
+  warning still reaches the display pages, the GP20 status LED, the app level and the sound. The LAMPS ARE
+  DRIVEN BY THE FIRMWARE, so this needs a re-upload to take effect.

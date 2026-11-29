@@ -39,14 +39,13 @@ def test_pico_disconnect_and_reconnect_do_not_restart_the_app(cl):
     assert cl.get("/api/status").json()["uptime_s"] >= before      # same process, never restarted
 
 
-def test_status_reports_the_shared_pico_link_and_the_unverified_tft(cl):
+def test_status_reports_the_shared_pico_link_and_the_tested_tft(cl):
     s = cl.get("/api/status").json()
     assert "one shared USB serial link" in s["pico"]["role"]
     assert s["tft"]["status"] == "IMPLEMENTED IN FIRMWARE 3.0"
-    assert s["tft"]["verified"] is False and s["tft"]["controller"] == "ILI9341"
-    assert s["tft"]["controller"] == "ILI9341" and s["tft"]["implemented"] is True
-    # Implemented from a bench run, but the combined firmware has never run on the Pico.
-    assert s["tft"]["verified"] is False and "PENDING" in s["tft"]["verification"]
+    assert s["tft"]["verified"] is True and s["tft"]["controller"] == "ILI9341"
+    assert s["tft"]["implemented"] is True
+    assert "PHYSICAL BENCH TEST PASSED 2026-11-29" in s["tft"]["verification"]
     assert "GP15 (pin 20)" == s["tft"]["pins"]["LED"]              # the backlight owns GP15 now
     assert "no buzzer is wired" in s["tft"]["buzzer"]
 
@@ -404,7 +403,10 @@ def test_the_display_endpoint_tells_the_truth_about_what_is_verified(cl):
     assert d["firmware_required"] == "3.0"
     # No Pico is reachable in these tests, so nothing may claim to be working.
     assert d["firmware_ok"] is False and d["reported"] is None
-    assert d["verified"] is False and "has not yet been run on the Pico" in d["verification"]
+    # The bench test of 2026-11-29 passed, so the panel itself is verified; what it did NOT cover is listed.
+    assert d["verified"] is True and "PHYSICAL BENCH TEST PASSED 2026-11-29" in d["verification"]
+    assert "NOT yet checked" in d["verification"]
+    assert any("radar" in x for x in d["not_verified"])
     assert "ran" in d["bench_verified"] and "bantay_tft_lamp_test.py" in d["bench_verified"]
 
 

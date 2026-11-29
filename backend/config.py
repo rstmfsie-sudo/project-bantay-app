@@ -109,6 +109,12 @@ DEFAULTS = {
     "lcd_radar_hz": 2.0,
     "lcd_radar_sectors": 36,       # 10 degrees per sector; the display says so, so nobody reads it as finer
     "lcd_page": -1,                # -1 = let the firmware rotate pages; 0 MAIN, 1 RADAR, 2 PROXIMITY, 3 STATUS
+    # Recorded from the researcher's bench run of firmware 3.0 on 2026-11-29. What they observed: the panel
+    # lit with upright, legible text and correct colours, the pages rotated on their own, and all three
+    # sensors and both lamps kept working while it was drawing. What they did NOT check: that the on-screen
+    # distances track the sensors, and the radar page, which had no host data because the LiDAR was
+    # disconnected and the installed app was still 1.2.0. Set False if the panel is ever changed.
+    "lcd_verified": True,
     # freshness thresholds (backend/timing.py). CURRENT is about three TF-Luna samples at 20 Hz; past
     # fresh_stale_s a reading is no longer shown as the situation now. fresh_stale_s keeps the 0.5 s that
     # 1.0 to 1.2 used, so this release does not quietly change which readings count as live.
@@ -149,7 +155,11 @@ DEFAULTS = {
     "ind_blink_warning_ms": 500,        # yellow blink half-period (0 = steady)
     "ind_blink_danger_ms": 0,           # red steady at DANGER
     "ind_blink_critical_ms": 100,       # rapid red at CRITICAL
-    "ind_rear_mode": "alternate",       # rear warning across both lamps: both | alternate | off
+    # The two side lamps answer the question "which side", so the rear is kept off them: on the bench a
+    # rear reading at 0.45 m lit the LEFT lamp while the left side was clear at 2.80 m, which read as the
+    # sides being swapped. A rear warning still reaches the display, the Pico status LED, the app level and
+    # the sound. Set this to "both" or "alternate" to put it back on both lamps.
+    "ind_rear_mode": "off",             # rear warning across both lamps: both | alternate | off
     "ind_status_left_red": "TEST_PENDING",      # WIRED | SOLDERED | TEST_PENDING | TESTED | FAULT | UNAVAILABLE
     "ind_status_left_yellow": "TEST_PENDING",
     "ind_status_left_green": "TEST_PENDING",

@@ -42,6 +42,7 @@ WIRED, SOLDERED, TEST_PENDING, TESTED, FAULT, UNAVAILABLE = (
 OUTPUT_STATES = (WIRED, SOLDERED, TEST_PENDING, TESTED, FAULT, UNAVAILABLE)
 
 # rear-warning patterns across the two lamps
+# "off" means off at every level, CRITICAL included: see plan() for why that changed in 1.3.0.
 REAR_MODES = ("both", "alternate", "off")
 LEVEL_COLOR = {0: GREEN, 1: YELLOW, 2: RED, 3: RED}
 
@@ -77,15 +78,27 @@ def lamp_state(level: int, valid: bool, now_ms: int, cfg: dict, phase: int = 0, 
 def plan(sides: dict, now_ms: int, cfg: dict) -> dict:
     """Both lamps from the per-side alert levels. `sides` is alerting's {side: {level, valid, ...}}.
 
-    Priority is explicit and absolute: the higher level wins, and the rear pattern can only RAISE a lamp.
-    Nothing here can turn a measured DANGER or CRITICAL into a calmer colour.
+    STRICT SIDE CORRESPONDENCE. The left lamp follows the LEFT sensor and the right lamp follows the RIGHT
+    sensor. Within a side, priority is absolute: the higher level wins, and nothing here can turn a measured
+    DANGER or CRITICAL into a calmer colour.
+
+    THE REAR SENSOR DOES NOT DRIVE THE SIDE LAMPS by default (`ind_rear_mode` = "off", and "off" means off
+    at every level, including CRITICAL). Through 1.2 a rear CRITICAL was forced onto both lamps so that it
+    could never be hidden. On the bench on 2026-11-29 that turned out to be actively misleading: the rear
+    sensor sat 0.45 m from a wall, which lit the LEFT lamp red while the display correctly showed the left
+    side clear at 2.80 m, and since the right sensor was the genuinely close one the pair read as though the
+    sides were wired the wrong way round. The researcher asked for the rear to be taken off the lamps.
+
+    A rear warning is NOT lost: it is still on the display's MAIN and PROXIMITY pages, on the Pico's own
+    status LED (GP20, which uses the overall level), in the app's own alert level, and in the audible
+    warning. It is only off the two side lamps, whose whole job is to say WHICH SIDE.
+
+    Setting `ind_rear_mode` to "both" or "alternate" puts it back on both lamps for anyone who wants it.
     """
     rear = sides.get("rear") or {}
     rear_level = int(rear.get("level") or 0)
     rear_valid = bool(rear.get("valid"))
     mode = cfg["ind_rear_mode"] if rear_valid else "off"
-    if rear_level >= 3:
-        mode = "both" if cfg["ind_rear_mode"] == "off" else cfg["ind_rear_mode"]   # critical is never hidden
     out = {}
     for i, lamp in enumerate(LAMPS):
         side = sides.get(lamp) or {}

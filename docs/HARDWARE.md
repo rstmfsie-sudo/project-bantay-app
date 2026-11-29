@@ -161,6 +161,23 @@ pin driven above its recommendation can work for a while and then degrade.
 None of these pins collides with a sensor interface (UART0 GP16/17, UART1 GP8/9, I2C0 GP4/5), with the
 existing LEDs (GP18–GP20) or with the display (GP10–GP15).
 
+### The rear sensor is off the side lamps (changed 2026-11-29)
+
+`ind_rear_mode` defaults to `off`, and `off` means off at every level, CRITICAL included. Through 1.2 the
+rear could raise either side lamp and a rear CRITICAL was forced onto both so it could not be hidden.
+
+On the bench that proved actively misleading. The rear TF-Luna was 0.45 m from a wall, so the LEFT lamp went
+red while the display correctly showed the left side clear at 2.80 m; the right sensor was the genuinely
+close one at 0.13 m, so the two lamps read as though they were wired to the wrong sensors. The lamps exist to
+answer *which side*, and a rear warning on them answers it wrongly.
+
+The rear warning is still reported on the display's MAIN and PROXIMITY pages, on the Pico's GP20 status LED
+(which uses the overall level), in the app's own alert level and in the audible warning. Set `ind_rear_mode`
+to `both` or `alternate` to put it back on both lamps on purpose.
+
+**The lamps are driven by the Pico firmware, not by the app.** Changing this setting in the app does not
+change what the lamps do until firmware 3.0 is uploaded again.
+
 ### Still worth measuring: the current
 The RP2040 datasheet recommends **no more than about 12 mA per GPIO pin**. A 22 mm indicator rated 3–6 V has
 its own internal resistor sized for roughly 5 V, so at the Pico's 3.3 V it draws less than its rating and
@@ -216,9 +233,14 @@ set a channel to TESTED**, and the app reports the indicators as verified only w
 successfully. That run establishes the controller (ILI9341), the pin-out below, SPI1 at 40 MHz, MADCTL
 (`0x36`) `= 0x08` for portrait and BGR, and the initialization sequence.
 
-**What is NOT verified:** the combined firmware 3.0, which drives the display *and* the three sensors *and*
-the two indicator lamps at once, has never been run on the Pico. The app reports the display as
-`verified: false` until it has been, and no screenshot or observation of the integrated firmware exists.
+**Bench test of the combined firmware 3.0 — PASSED 2026-11-29.** The researcher uploaded 3.0 and observed
+the panel lit with upright, legible text and correct colours, the four pages rotating on their own, and all
+three TF-Luna sensors and both indicator lamps still working while the display was drawing. The app read the
+Pico as firmware 3.0, link connected, 8074 good lines against 165 bad, and all three sensors `OK`. That the
+LEFT sensor on GP8/9 still reads is the evidence that creating SPI1 before UART1 does not take it away.
+
+**What is still NOT verified:** that the on-screen distances track the sensors, and the radar page, which had
+no host data because the LiDAR was disconnected and the running app was still the installed 1.2.0 build.
 
 | TFT signal | Pico pin | Notes |
 |---|---|---|
