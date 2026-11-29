@@ -5,7 +5,7 @@ All versions of PROJECT B.A.N.T.A.Y. Each release keeps its own installer folder
 
 ---
 
-## PROJECT BANTAY 1.3.0 — in development
+## PROJECT BANTAY 1.3.0 — 2026-11-30
 
 Final integration and stabilization. Development branch `feature/project-bantay-1.3.0`. Nothing in this
 section is released yet, and each stage is listed only once its own tests pass.
@@ -397,13 +397,69 @@ honesty assertions, because a manual is the document a reader quotes:
 
 The manual is bundled into the packaged server, so an installed copy carries its own documentation.
 
-### Still to do in 1.3.0
+### Stage G - benchmarks, acceptance, the report, and two fixes found on the installed build
 
-Stage G of `docs/AUDIT_1.3.0.md`: the benchmarks, the full test matrix, the release acceptance
-checklist, the final report, and the release itself.
+**Measured performance**, 300 cycles each on one machine with no LiDAR attached: alert cycle **0.045 ms**,
+vehicle monitor **0.0068 ms**, closing speed **0.0033 ms**, lamp plan **0.0035 ms**, resident memory
+**148 MB**. The alert loop runs every 100 ms, so it uses about **0.045 %** of its budget.
 
-Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
-researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.
+**No performance improvement is claimed.** The brief says not to claim one without benchmarks, and no 1.2
+baseline was captured before the work, so there is nothing to compare against.
+
+**`docs/ACCEPTANCE_1.3.0.md`** marks every Phase 21 criterion as PASS (observed), SOFTWARE (automated tests
+only) or **INCOMPLETE**, with the evidence beside each. Nothing is ticked because the code exists.
+
+**`docs/REPORT_1.3.0.md`** answers Phase 22 A-N, including the nine bugs found and how each was found.
+
+#### The app would not open, and that was a regression from Stage D
+
+`desktop/main.js` health-checked `/api/status` and accepted only a `200`. Stage D put every `/api` route
+behind the login, so that endpoint returns `401` without a session: `up()` returned false forever, the shell
+decided the server was down, spawned a second one onto a port already taken, that child exited, and
+`server.on("exit", () => app.quit())` quit the app. **The window was never created and nothing was shown.**
+
+It now checks `/api/auth/state`, which is in the backend's `PUBLIC` list for exactly this. A new test reads
+`main.js`, extracts the health-check path and asserts it is public, asserts the check still demands a `200`
+rather than accepting any reply, and asserts every `PUBLIC` path really answers without a session.
+
+#### The rear TF-Luna and the LiDAR appeared not to correspond
+
+Four separate real effects, none of them a bug, but the interface gave no way to tell them apart - which
+made it look like one:
+
+1. **Background absorption.** The per-side LiDAR figure uses foreground points only, and anything still for
+   `background_absorb_s` is absorbed and stops counting. A TF-Luna has no background model and keeps
+   measuring. A stationary rear target therefore gives a TF-Luna reading and nothing at all from the LiDAR.
+2. **One scan plane.** The LiDAR sees a single slice at `mount_height_m`; a low target is invisible to it.
+3. **Uncalibrated geometry.** Both sensors are converted to a clearance from the vehicle body using the
+   mounting values, so an error in those numbers **appears as a disagreement between the sensors**.
+4. **Different footprints.** A ~2 degree beam against the nearest foreground point in a 90 degree sector.
+
+The diagnostics page now reports **`lidar_beam_m`** per sensor - what the LiDAR sees along *that sensor's
+own beam, from its own origin, background included* - plus `beam_delta_m`. That is the figure actually
+comparable with the TF-Luna reading. It also explains which case applies rather than leaving it to be
+inferred, and the frames block states plainly that the geometry is UNCALIBRATED and why that looks like a
+sensor disagreement. Four regression tests reproduce the researcher's own case.
+
+- 538 tests passing.
+
+### Still outstanding after 1.3.0
+
+All seven stages are complete. What remains is physical, and belongs to the researcher:
+
+- **Upload firmware 3.0 again.** The Pico is running the build from before the left/right correction and
+  before the LCD work. `firmware/pico_backup/` keeps 2.2 and 2.1.
+- **Measure the lamp current** against the RP2040's ~12 mA per-pin recommendation.
+- **Measure the LCD's current and the 3.3 V headroom** with the sensors, lamps and backlight drawing.
+- **Run a calibration** against measured distances. The store holds zero runs, so every distance is raw.
+- **Measure the mounting geometry** and tick *I measured these on the real vehicle*. Until then a geometry
+  error is indistinguishable from a sensor disagreement.
+- **Label real objects.** There are none, so no model has a real-world score.
+- Open the web interface in a browser and on a phone; watch a scenario play; see the radar page with live
+  data; and judge whether the new sound cadence is actually less annoying.
+- **No physical road testing has been performed.**
+
+See `docs/ACCEPTANCE_1.3.0.md` for the criterion-by-criterion result.
 
 ---
 
