@@ -132,6 +132,21 @@ DEFAULTS = {
     # vehicle is stationary. It holds back REPEATS of stable non-critical warnings; CRITICAL is never held.
     "traffic_mode": False,
     "alert_approach_mps": 0.30,    # a side closing at least this fast breaks a Traffic Mode hold
+    # ---- sound cadence (Phase 8: useful without nagging) ----
+    # A scene that has not changed for alert_cooldown_s stops earning the same repeat rate: the interval is
+    # multiplied by the factor, capped by the max. Repeats get RARER, never silent, so a standing hazard is
+    # still audible. Any level change, any escalation and CRITICAL reset it immediately. This is separate
+    # from Traffic Mode, which the researcher switches on by hand; the cooldown always applies.
+    "alert_cooldown_s": 8.0,
+    "alert_cooldown_factor": 3.0,
+    "alert_cooldown_max_ms": 8000,
+    # No two beeps may overlap: the next one waits for the current beep plus this gap. Kept small so it
+    # cannot meaningfully delay an escalation.
+    "alert_min_gap_ms": 60,
+    # When risk is HIGHER than the measured level (an object closing at a WARNING distance), the sound takes
+    # the faster of the two cadences. Risk can only speed the sound up, never slow it down, and it still
+    # cannot change the measured level or invent CRITICAL.
+    "alert_risk_urgency": True,
     # CLOSING SPEED (backend/motion.py). A range finder measures a RADIAL range rate along one beam; it is
     # not an object's velocity, and every estimate here may come back unavailable instead of guessing.
     "motion_window_s": 0.6,        # length of the estimation window

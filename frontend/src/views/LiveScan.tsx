@@ -48,6 +48,11 @@ function AlertPanel({ fps }: { fps: number }) {
         <span>Traffic Mode</span><span>{s?.traffic_mode ? (alert.audio?.suppressed ? "on · holding a stable repeat" : "on") : "off"}</span>
         <span>Optimization</span><span>{s?.optimization.auto ? `auto → ${s.optimization.effective}` : s?.optimization.effective ?? "—"} · {fps.toFixed(0)} fps drawn</span>
         <span>Warning sound</span><span>{s?.alert_prefs.sound === false ? "muted (visual warnings unaffected)" : alert.audio?.reason || "silent"}</span>
+        {!!alert.audio?.used_interval_ms && alert.audio.used_interval_ms !== alert.audio.interval_ms && (
+          <><span>Repeat</span><span>
+            every {(alert.audio.used_interval_ms / 1000).toFixed(1)} s
+            {alert.audio.cooldown ? " · slowed, scene unchanged" : " · faster, risk is higher"}
+          </span></>)}
       </div>
       {!!alert.traffic?.escalation?.length && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>
         Escalation: {alert.traffic.escalation.join(" · ")}</div>}

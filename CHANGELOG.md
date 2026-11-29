@@ -181,10 +181,52 @@ sensor rather than per line, reported in `side_mismatches`, and cleared when the
 re-upload is believed. A corrupt line is still counted as a bad line and is never blamed on the firmware
 version.
 
+### Stage C — sound cadence, Traffic Mode scenarios, closing speed (Phases 8, 9, 11)
+
+**The sound stops nagging about an unchanged scene.** A level that has held the same value on the same sides
+for `alert_cooldown_s` (8 s) has its repeat interval multiplied by `alert_cooldown_factor` and capped by
+`alert_cooldown_max_ms`. Repeats become **rarer, never silent**, so a standing hazard is still audible. This
+is separate from Traffic Mode, which the researcher switches on by hand: the cooldown always applies, which
+is what makes the default behaviour less tiring.
+
+Four things reset it immediately: a level change, an escalation, CRITICAL, and **a new side at the same
+level** — a second object is a new situation and must not inherit the first one's quiet.
+
+**Rising risk speeds the sound up, and can only speed it up.** When risk is higher than the measured level —
+an object closing at a WARNING distance — the faster of the two cadences is used. Risk still cannot change a
+measured level or invent CRITICAL; it is allowed to shorten an interval and nothing else. Switchable with
+`alert_risk_urgency`.
+
+**Two beeps never overlap.** The next one waits for the current beep plus `alert_min_gap_ms` (60 ms), small
+enough that it cannot meaningfully delay an escalation. The reason string now says which rule is in force,
+so a quiet system can always be explained: *"WARNING · risk DANGER"*, *"slowed: scene unchanged"*, *"waiting
+for the previous beep to finish"*, *"held by Traffic Mode"*.
+
+**What the quiet may never do**, each with its own test: silence a CRITICAL, enter a cooldown at CRITICAL,
+lower a measured level, or change anything but the `enabled` flag when muted. Muting leaves the measured
+level, the risk output, the lamps, the display and the alert history exactly as they were.
+
+**The five Traffic Mode scenarios from the brief are now tested end to end** through the real `AlertState`,
+not in pieces: a pedestrian walking past a stopped vehicle, a stopped vehicle at a stable distance, a vehicle
+approaching from one side, passing a parked car, and a pedestrian entering the path. Each asserts both halves
+— that the repeats stop, and that the measurement, the level and the reported distance are untouched by the
+quiet. A sixth test runs every motion state at CRITICAL distance and requires the sound in all of them.
+
+**Closing speed (Phase 11) needed no new code.** `backend/motion.py` already refuses an estimate across a
+target change, a gap, a stale window, a non-advancing clock or a noisy fit, and already withholds a time to
+collision unless the object is actually closing. Rather than pad the stage, three end-to-end tests were added
+for the clause the brief words most strongly: a new target never inherits the previous object's closing
+speed, no TTC is shown across a target change, and once the window refills the estimate describes the **new**
+target, including the opposite sign when the newcomer is receding.
+
+- 23 new sound and scenario tests, 3 new closing-speed tests.
+- The audio test button the brief asks for already existed in `useAlertSound`; the Live view now also shows
+  the interval actually in use and why it differs from the configured one.
+
 ### Still to do in 1.3.0
 
-Stages C to G of `docs/AUDIT_1.3.0.md`: sound and Traffic Mode work, browser and mobile access with
-authentication, the three simulation scenarios, the offline manual, and the benchmarks and release.
+Stages D to G of `docs/AUDIT_1.3.0.md`: browser and mobile access with authentication, the three
+simulation scenarios, the offline manual, and the benchmarks and release.
 
 Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
 researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.

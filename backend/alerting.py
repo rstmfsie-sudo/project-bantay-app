@@ -160,9 +160,25 @@ class SideFilter:
 class AudioScheduler:
     """Decides WHEN a warning sound should start, so the UI never beeps per sensor packet.
 
-    The UI is told `play_seq`; it plays one pattern each time that number changes. Repeats happen at the
-    configured interval for the level. Traffic Mode suppresses repeats of non-critical levels while the
-    situation is stable, but never the first beep of a level change, and never CRITICAL.
+    The UI is told `play_seq`; it plays one pattern each time that number changes. Four things shape the
+    cadence, and none of them can silence a CRITICAL:
+
+      LEVEL      each level has its own repeat interval.
+      COOLDOWN   a scene that has not changed for `alert_cooldown_s` stops earning the same repeat rate.
+                 The interval is multiplied by `alert_cooldown_factor`, capped by `alert_cooldown_max_ms`,
+                 so repeats become RARER but never stop: a standing hazard stays audible. This is the
+                 answer to "stop nagging about the wall I have been parked next to for a minute", and it
+                 applies whether or not Traffic Mode is on.
+      URGENCY    when RISK is higher than the measured level - an object closing at a WARNING distance -
+                 the faster of the two cadences is used. Risk can only speed the sound up.
+      TRAFFIC    Traffic Mode, which the researcher switches on by hand, additionally holds back repeats of
+                 non-critical levels while the scene is calm.
+
+    A level change, an escalation or CRITICAL resets the cooldown at once. Two beeps never overlap: the
+    next one waits for the current beep plus `alert_min_gap_ms`.
+
+    Muting (`alert_sound` False) changes `enabled` in this view and nothing else. It does not touch a
+    measured level, the lamps, the display or the alert history; a test asserts that.
     """
 
     def __init__(self):
@@ -171,36 +187,82 @@ class AudioScheduler:
         self.last_play_t = 0.0
         self.reason = "silent"
         self.suppressed = False
+        self.scene = None             # (level, the sides that are warning) - what "unchanged" means
+        self.stable_since = None
+        self.cooldown = False
+        self.used_interval_ms = 0
 
     @staticmethod
     def interval_ms(level: int, cfg: dict) -> int:
         return int(cfg[f"alert_interval_{LEVELS[level].lower()}_ms"]) if level else 0
 
+    def effective_interval_ms(self, level: int, cfg: dict, risk_level: int | None = None,
+                              cooldown: bool = False) -> int:
+        """The repeat interval actually used, after urgency and cooldown.
+
+        Urgency only ever shortens it and cooldown only ever lengthens it, and cooldown never applies to
+        CRITICAL. Pure, so the cadence can be tested without a clock.
+        """
+        base = self.interval_ms(level, cfg)
+        if base <= 0:
+            return 0
+        if cfg.get("alert_risk_urgency", True) and risk_level is not None and risk_level > level:
+            base = min(base, self.interval_ms(min(risk_level, CRITICAL), cfg) or base)
+        if cooldown and level < CRITICAL:
+            base = min(int(base * float(cfg["alert_cooldown_factor"])), int(cfg["alert_cooldown_max_ms"]))
+        return base
+
     def update(self, level: int, escalation: bool, traffic: bool, cfg: dict, now: float,
-               calm: bool = True) -> dict:
+               calm: bool = True, risk_level: int | None = None, scene=None) -> dict:
         rising = level > self.level
-        if level != self.level:
+        changed = level != self.level
+        if changed:
             self.level = level
+        # "Unchanged" means the same level on the same set of sides. A new side at the same level is a new
+        # situation and must not inherit the old one's cooldown.
+        key = (level, tuple(sorted(scene)) if scene else ())
+        if key != self.scene or changed or escalation:
+            self.scene, self.stable_since, self.cooldown = key, now, False
         if level == 0:
-            self.reason, self.suppressed = "silent (SAFE)", False
+            self.reason, self.suppressed, self.cooldown = "silent (SAFE)", False, False
+            self.used_interval_ms = 0
             return self.view(cfg)
+        if level < CRITICAL and self.stable_since is not None \
+                and now - self.stable_since >= float(cfg["alert_cooldown_s"]):
+            self.cooldown = True
         # Traffic Mode holds back only REPEATS of non-critical levels, and only while nothing escalated and
         # nothing is approaching. `calm` is False as soon as any warning side is closing or in conflict.
         hold = traffic and not rising and not escalation and level < CRITICAL and calm
-        interval = self.interval_ms(level, cfg) / 1000.0
+        interval = self.effective_interval_ms(level, cfg, risk_level, self.cooldown) / 1000.0
+        self.used_interval_ms = int(interval * 1000)
+        # Never let two beeps overlap, not even on an escalation. The gap is a few tens of milliseconds.
+        gap = (int(cfg["alert_beep_ms"]) + int(cfg["alert_min_gap_ms"])) / 1000.0
+        free = now - self.last_play_t >= gap
         due = rising or escalation or (interval > 0 and now - self.last_play_t >= interval)
         if hold:
             self.reason, self.suppressed = "held by Traffic Mode (stable, not critical)", True
+        elif due and not free:
+            self.reason, self.suppressed = "waiting for the previous beep to finish", True
         elif due:
             self.play_seq += 1
             self.last_play_t = now
-            self.reason = f"{LEVELS[level]}" + (" (escalation)" if escalation and not rising else "")
+            why = [LEVELS[level]]
+            if escalation and not rising:
+                why.append("escalation")
+            if risk_level is not None and risk_level > level:
+                why.append(f"risk {LEVELS[min(risk_level, CRITICAL)]}")
+            if self.cooldown:
+                why.append("slowed: scene unchanged")
+            self.reason = " · ".join(why)
             self.suppressed = False
         return self.view(cfg)
 
     def view(self, cfg: dict) -> dict:
         return {"play_seq": self.play_seq, "level": self.level, "label": LEVELS[self.level],
-                "interval_ms": self.interval_ms(self.level, cfg), "beep_ms": int(cfg["alert_beep_ms"]),
+                # the configured interval for this level, and the one actually used after urgency/cooldown
+                "interval_ms": self.interval_ms(self.level, cfg), "used_interval_ms": self.used_interval_ms,
+                "beep_ms": int(cfg["alert_beep_ms"]), "min_gap_ms": int(cfg["alert_min_gap_ms"]),
+                "cooldown": self.cooldown, "stable_s": None if self.stable_since is None else self.stable_since,
                 "enabled": bool(cfg["alert_sound"]), "volume": float(cfg["alert_volume"]),
                 "reason": self.reason, "suppressed": self.suppressed}
 
@@ -279,7 +341,12 @@ class AlertState:
                         "class_method": (context.get(s) or {}).get("class_method"),
                         "confidence": (context.get(s) or {}).get("confidence"),
                         "track_id": (context.get(s) or {}).get("track_id")}
-        audio = self.audio.update(overall, bool(self.escalation), traffic, cfg, now, calm)
+        # The sound may take its urgency from RISK, which can be higher than the measured level. It can
+        # only ever shorten the interval; the measured level and everything else are untouched.
+        risk_level = max((LEVELS.index(r["risk"]) for r in risks.values() if r["risk"] in LEVELS), default=0)
+        warning_sides = [s for s, f in self.sides.items() if f.level > 0]
+        audio = self.audio.update(overall, bool(self.escalation), traffic, cfg, now, calm,
+                                  risk_level=risk_level, scene=warning_sides)
         reasons = [f"{f.side} {f.nearest_m:.2f} m · {LEVELS[f.level]}"
                    for f in self.sides.values() if f.level and f.nearest_m is not None]
         worst = max(risks.values(), key=lambda r: (RISK_STATES.index(r["risk"]) if r["risk"] in LEVELS else -1))

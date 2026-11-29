@@ -105,6 +105,13 @@ export type Profile = { name: string; kind: string; id: number; version: number;
 export type AlertAudio = {
   play_seq: number; level: number; label: string; interval_ms: number; beep_ms: number;
   enabled: boolean; volume: number; reason: string; suppressed: boolean;
+  /** The interval actually used, after risk urgency shortened it or the cooldown lengthened it. */
+  used_interval_ms?: number;
+  /** True while an unchanged scene is being repeated more slowly. Never true for CRITICAL. */
+  cooldown?: boolean;
+  min_gap_ms?: number;
+  /** When the current scene last changed. Null while nothing is sounding. */
+  stable_s?: number | null;
 };
 export type SideAlert = { side: string; level: number; label: string; raw_level: number;
   nearest_m: number | null; valid: boolean; changed_t: number };

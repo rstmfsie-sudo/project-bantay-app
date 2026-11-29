@@ -1288,6 +1288,11 @@ const FIELDS: { group: string; items: [string, string, number?][] }[] = [
     ["alert_interval_warning_ms", "Repeat interval · WARNING (ms)", 100],
     ["alert_interval_danger_ms", "Repeat interval · DANGER (ms)", 50],
     ["alert_interval_critical_ms", "Repeat interval · CRITICAL (ms)", 20],
+    ["alert_min_gap_ms", "Smallest gap between beeps (ms)", 10],
+    ["alert_cooldown_s", "Slow the repeats after this long unchanged (s)", 0.5],
+    ["alert_cooldown_factor", "How much slower when unchanged (×)", 0.5],
+    ["alert_cooldown_max_ms", "Slowest repeat while unchanged (ms)", 500],
+    ["alert_risk_urgency", "Let rising risk speed the sound up (never slow it down)"],
     ["alert_light", "Gentle glow around the window"]] },
   { group: "Alert levels (clearance from the body; research values, not certified)", items: [
     ["alert_warning_m", "WARNING within (m)", 0.05], ["alert_danger_m", "DANGER within (m)", 0.05],

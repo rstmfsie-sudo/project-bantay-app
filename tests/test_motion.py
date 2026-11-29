@@ -204,3 +204,50 @@ def test_path_conflict_only_when_the_measured_velocity_enters_the_corridor():
     assert motion.path_conflict(1.0, 0.5, 0.0, 0.0, CFG) is False
     # moving fast but parallel and well clear of the body
     assert motion.path_conflict(0.0, 8.0, 5.0, 0.0, CFG) is False
+
+
+# ----------------------------------------------------------------- Phase 11: a new target inherits nothing
+def test_a_new_target_never_inherits_the_previous_objects_closing_speed():
+    """The brief's rule, end to end: a TF-Luna cannot identify an object, so when the beam finds a
+    different one the previous estimate must be thrown away rather than attributed to the newcomer."""
+    r = motion.RangeRate("L")
+    t = 1000.0
+    for dt, m in ramp(4.0, 2.0, n=10):            # something closing fast at 2 m/s
+        t += dt
+        r.update(m, t, CFG)
+    assert r.closing_mps is not None and r.closing_mps > 1.0
+    fast = r.closing_mps
+    t += 0.05                                      # the beam now lands on something else entirely
+    out = r.update(0.6, t, CFG)
+    assert out["closing_mps"] is None, "the new target must not be handed the old one's speed"
+    assert out["unavailable"] == motion.TARGET_CHANGED
+    assert out["closing_mps"] != fast
+    assert r.continuity == 1, "continuity restarts with the new target"
+
+
+def test_no_time_to_collision_is_shown_across_a_target_change():
+    r = motion.RangeRate("L")
+    t = 1000.0
+    for dt, m in ramp(4.0, 2.0, n=10):
+        t += dt
+        r.update(m, t, CFG)
+    assert motion.ttc(2.0, r.closing_mps, CFG) is not None, "a real closing target does have a TTC"
+    t += 0.05
+    out = r.update(0.6, t, CFG)
+    assert motion.ttc(0.6, out["closing_mps"], CFG) is None, "no closing speed means no TTC"
+
+
+def test_a_new_targets_estimate_describes_the_new_target_once_it_rebuilds():
+    """After the reset the window refills from the newcomer, so the sign follows the newcomer's movement."""
+    r = motion.RangeRate("L")
+    t = 1000.0
+    for dt, m in ramp(4.0, 2.0, n=10):            # approaching
+        t += dt
+        r.update(m, t, CFG)
+    t += 0.05
+    r.update(0.6, t, CFG)                          # different target, much nearer
+    for dt, m in ramp(0.6, -0.8, n=10):           # and this one is moving AWAY
+        t += dt
+        out = r.update(m, t, CFG)
+    assert out["closing_mps"] is not None and out["closing_mps"] < 0, "receding, not the old approach"
+    assert out["state"] == motion.MOTION_RECEDING
