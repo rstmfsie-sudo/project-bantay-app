@@ -2,7 +2,10 @@
 
 ## Every change must reach the desktop app
 The user runs the INSTALLED Electron app from the desktop/Start-menu icon "PROJECT B.A.N.T.A.Y."
-(`%LOCALAPPDATA%\Programs\PROJECT BANTAY\PROJECT BANTAY.exe`). Electron (`desktop/`) starts the bundled Python server
+(`C:\Users\hp\OneDrive\Desktop\newPROJECTBANTAY\PROJECT BANTAY\PROJECT BANTAY.exe`). It is NOT
+under `%LOCALAPPDATA%\Programs\`, which this file claimed until 2026-11-29: the NSIS installer reuses
+the directory it recorded on an earlier install, and the real location was read back from the running
+process. Note that this path is inside OneDrive, so every reinstall re-syncs about 285 MB. Electron (`desktop/`) starts the bundled Python server
 (`bantay_server.py`, PyInstaller). The install is a snapshot: code changes do nothing until rebuilt and reinstalled.
 After ANY change to `backend/`, `frontend/src/`, `bantay_server.py`, `desktop/` or dependencies:
 
