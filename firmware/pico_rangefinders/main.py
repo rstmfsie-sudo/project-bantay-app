@@ -4,11 +4,16 @@
 # measurements, and shows four pages on a 2.4 inch ILI9341 SPI display.
 #
 # WIRING (pins confirmed from the firmware that was on the Pico on 2026-11-27, backed up in firmware/pico_backup/;
-# all three sensors answered on these pins in a live test. The LEFT/RIGHT labels were corrected on 2026-11-28
-# after a cover test by the researcher: covering the RIGHT sensor dropped the GP17 reading and covering the LEFT
-# sensor dropped the GP9 reading. Before that correction this file had the two sides the other way round):
-#   SENSOR 1  TF-Luna RIGHT  UART mode   Pico GP16 (UART0 TX) -> TF-Luna RX,  TF-Luna TX -> GP17 (UART0 RX)
-#   SENSOR 2  TF-Luna LEFT   UART mode   Pico GP8  (UART1 TX) -> TF-Luna RX,  TF-Luna TX -> GP9  (UART1 RX)
+# all three sensors answered on these pins in a live test. THE PINS HAVE NEVER CHANGED.
+#
+# The LEFT/RIGHT labels have been set twice. A cover test on 2026-11-28 concluded UART0 = RIGHT, and the
+# labels were swapped to match. A second cover test on 2026-11-29, run on firmware 3.0 with the display and
+# both lamps working, contradicted it: covering the sensor PHYSICALLY ON THE RIGHT moved the L channel - the
+# left reading changed, the left lamp lit and the left value on the display changed. The 2026-11-29 test is
+# the one these labels follow, because it was observed on three independent outputs at once instead of one.
+# UART0 (GP16/17) is the LEFT sensor; UART1 (GP8/9) is the RIGHT sensor:
+#   SENSOR 1  TF-Luna LEFT   UART mode   Pico GP16 (UART0 TX) -> TF-Luna RX,  TF-Luna TX -> GP17 (UART0 RX)
+#   SENSOR 2  TF-Luna RIGHT  UART mode   Pico GP8  (UART1 TX) -> TF-Luna RX,  TF-Luna TX -> GP9  (UART1 RX)
 #   SENSOR 3  TF-Luna REAR   I2C mode    GP4 = SDA, GP5 = SCL (I2C0), address 0x10 (TF-Luna pin 5 grounded = I2C)
 #   Each sensor has its own peripheral (UART0, UART1, I2C0), so there is no pin or address conflict.
 #   All TF-Luna: 5 V + GND.
@@ -106,13 +111,14 @@ RADAR_MAX_M = 6.0               # the radar page outer edge
 
 # id, name, position, interface, pins  (positions: L left, R right, B rear/back)
 # The id is bound to the peripheral, not to the side: id 1 is always UART0, id 2 always UART1, id 3 always I2C0.
-# The side labels come from the researcher's cover test (see WIRING above) and must match backend/rangefinders.py.
+# Only the SIDE LABELS moved on 2026-11-29; no pin changed. They must match backend/rangefinders.py exactly,
+# and a test asserts it. See the WIRING note above for the cover test these follow.
 SENSORS = (
-    (1, "TF-Luna Right", "R", "UART0", "GP17"),
-    (2, "TF-Luna Left", "L", "UART1", "GP9"),
+    (1, "TF-Luna Left", "L", "UART0", "GP17"),
+    (2, "TF-Luna Right", "R", "UART1", "GP9"),
     (3, "TF-Luna Rear", "B", "I2C0", "GP4/GP5"),
 )
-POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"R": 1, "L": 2, "B": 3}
+POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"L": 1, "R": 2, "B": 3}
 
 # ---- 22 mm indicator lamps ----
 # Enabled on 2026-11-28: the researcher drove all six channels directly from these GPIO pins in Thonny and

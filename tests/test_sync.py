@@ -15,11 +15,23 @@ from backend.vehicle import sensor_geometry
 CFG = dict(DEFAULTS)
 
 
+# The id-to-side binding was corrected on 2026-11-29: id 1 (UART0, GP16/17) is LEFT and id 2
+# (UART1, GP8/9) is RIGHT. parse_line rejects a line whose id and side disagree, so these fixtures
+# have to use the real pairing.
+
+
 def link(cfg=None):
     return RangefinderLink(lambda: dict(cfg or CFG))
 
 
-def tfl(seq, ms, sid, pos, cm, amp=100, status="OK"):
+def tfl(seq, ms, sid, cm, amp=100, status="OK"):
+    """One $TFL line for sensor `sid`, with the side the app expects for that id.
+
+    The side is looked up rather than passed in: parse_line rejects a line whose id and side disagree, so
+    hard-coding it here would make these tests fail every time the binding is corrected on the bench.
+    """
+    from backend.rangefinders import SENSORS
+    pos = SENSORS[sid][1]
     body = f"TFL,{seq},{ms},{sid},{pos},{cm},{amp},{status}"
     cs = 0
     for ch in body:
@@ -35,8 +47,8 @@ def view_of(lk, pos, now):
 # ----------------------------------------------------------------- timestamps through the link
 def test_a_reading_keeps_the_picos_own_time_and_the_host_receive_time_apart():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 5000, 1, "R", 150), now=t)
-    v = view_of(lk, "R", t)
+    lk.handle_line(tfl(1, 5000, 1, 150), now=t)
+    v = view_of(lk, "L", t)
     assert v["pico_ms"] == 5000
     assert v["t_rx"] == t
     assert v["t_sensor"] is not None
@@ -45,23 +57,23 @@ def test_a_reading_keeps_the_picos_own_time_and_the_host_receive_time_apart():
 
 def test_the_sensor_time_is_earlier_than_or_equal_to_the_receive_time():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 5000, 1, "R", 150), now=t)
-    lk.handle_line(tfl(2, 5050, 1, "R", 151), now=t + 0.08)       # 30 ms of extra USB delay
-    v = view_of(lk, "R", t + 0.08)
+    lk.handle_line(tfl(1, 5000, 1, 150), now=t)
+    lk.handle_line(tfl(2, 5050, 1, 151), now=t + 0.08)       # 30 ms of extra USB delay
+    v = view_of(lk, "L", t + 0.08)
     assert v["t_sensor"] <= v["t_rx"] + 1e-9, "a measurement cannot be taken after it was received"
 
 
 def test_a_wrapped_pico_counter_does_not_throw_the_mapping_away():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, tm.TICKS_PERIOD - 20, 1, "R", 150), now=t)
-    lk.handle_line(tfl(2, 10, 1, "R", 151), now=t + 0.03)
+    lk.handle_line(tfl(1, tm.TICKS_PERIOD - 20, 1, 150), now=t)
+    lk.handle_line(tfl(2, 10, 1, 151), now=t + 0.03)
     assert lk.clock.view()["wraps"] == 1
     assert lk.clock.elapsed_ms == 30
 
 
 def test_a_boot_line_resets_the_clock_because_ticks_restart():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 900_000, 1, "R", 150), now=t)
+    lk.handle_line(tfl(1, 900_000, 1, 150), now=t)
     assert lk.clock.view()["samples"] == 1
     body = "BOOT,2.2,1:R:UART0:GP17"
     cs = 0
@@ -73,48 +85,48 @@ def test_a_boot_line_resets_the_clock_because_ticks_restart():
 
 def test_missing_packets_from_one_sensor_are_counted_not_smoothed_over():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(10, 1000, 1, "R", 150), now=t)
-    lk.handle_line(tfl(14, 1200, 1, "R", 151), now=t + 0.2)       # 3 of its own cycles missing
-    assert view_of(lk, "R", t + 0.2)["seq_gaps"] == 3
+    lk.handle_line(tfl(10, 1000, 1, 150), now=t)
+    lk.handle_line(tfl(14, 1200, 1, 151), now=t + 0.2)       # 3 of its own cycles missing
+    assert view_of(lk, "L", t + 0.2)["seq_gaps"] == 3
 
 
 def test_the_sequence_counter_wrapping_is_not_counted_as_a_million_lost_packets():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(SEQ_PERIOD - 1, 1000, 1, "R", 150), now=t)
-    lk.handle_line(tfl(0, 1050, 1, "R", 151), now=t + 0.05)
-    assert view_of(lk, "R", t + 0.05)["seq_gaps"] == 0
+    lk.handle_line(tfl(SEQ_PERIOD - 1, 1000, 1, 150), now=t)
+    lk.handle_line(tfl(0, 1050, 1, 151), now=t + 0.05)
+    assert view_of(lk, "L", t + 0.05)["seq_gaps"] == 0
 
 
 # ----------------------------------------------------------------- freshness in a view
 def test_a_fresh_reading_is_current_and_is_shown():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
-    v = view_of(lk, "R", t + 0.01)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
+    v = view_of(lk, "L", t + 0.01)
     assert v["freshness"] == tm.CURRENT and v["m"] == pytest.approx(1.5)
 
 
 def test_a_reading_past_the_current_window_is_delayed_but_still_shown():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
-    v = view_of(lk, "R", t + CFG["fresh_current_s"] + 0.05)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
+    v = view_of(lk, "L", t + CFG["fresh_current_s"] + 0.05)
     assert v["freshness"] == tm.DELAYED and v["m"] == pytest.approx(1.5)
 
 
 def test_a_stale_reading_is_never_handed_to_the_alerting_path():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
     late = t + CFG["fresh_stale_s"] + 0.1
-    v = view_of(lk, "R", late)
+    v = view_of(lk, "L", late)
     assert v["freshness"] == tm.STALE
     assert v["m"] is None and v["m_raw"] is None, "a stale distance must not be presented as live"
     lk.status.state = "connected"
-    assert lk.readings(late)["R"] is None
+    assert lk.readings(late)["L"] is None
 
 
 def test_a_line_with_no_usable_distance_is_invalid_not_a_clear_road():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", -1, amp=0, status="NODATA"), now=t)
-    v = view_of(lk, "R", t + 0.01)
+    lk.handle_line(tfl(1, 1000, 1, -1, amp=0, status="NODATA"), now=t)
+    v = view_of(lk, "L", t + 0.01)
     assert v["freshness"] == tm.INVALID and v["m"] is None
 
 
@@ -127,15 +139,15 @@ def test_a_sensor_that_never_spoke_is_disconnected():
 
 def test_a_dropped_link_reports_disconnected_rather_than_the_last_reading():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
     lk.status.state = "error"
-    v = {x["pos"]: x for x in lk.views(t + 0.01)}["R"]
+    v = {x["pos"]: x for x in lk.views(t + 0.01)}["L"]
     assert v["freshness"] == tm.DISCONNECTED and v["m"] is None
 
 
 def test_every_view_reports_one_of_the_five_states_and_a_reason():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
     lk.status.state = "connected"
     for v in lk.views(t + 0.01):
         assert v["freshness"] in tm.FRESHNESS
@@ -144,27 +156,27 @@ def test_every_view_reports_one_of_the_five_states_and_a_reason():
 
 def test_a_reading_claims_no_uncertainty_while_no_calibration_run_exists():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
-    v = view_of(lk, "R", t + 0.01)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
+    v = view_of(lk, "L", t + 0.01)
     assert v["uncertainty_m"] is None
     assert "no calibration run" in v["uncertainty_why"]
 
 
 def test_a_simulated_reading_gets_its_own_timestamps_and_is_still_marked_simulated():
     lk, t = link(), 1000.0
-    lk.inject_simulated({"L": 2.0}, now=t)
+    lk.inject_simulated({"R": 2.0}, now=t)
     lk.status.state = "simulation"
-    v = {x["pos"]: x for x in lk.views(t + 0.01)}["L"]
+    v = {x["pos"]: x for x in lk.views(t + 0.01)}["R"]
     assert v["source"] == "simulation" and v["status"] == "SIMULATED"
     assert v["t_sensor"] == t and v["pico_ms"] is None
 
 
 def test_times_reports_nothing_for_a_sensor_without_a_usable_reading():
     lk, t = link(), 1000.0
-    lk.handle_line(tfl(1, 1000, 1, "R", 150), now=t)
+    lk.handle_line(tfl(1, 1000, 1, 150), now=t)
     lk.status.state = "connected"
-    assert lk.times(t + 0.01)["R"] is not None
-    assert lk.times(t + CFG["fresh_stale_s"] + 0.2)["R"] is None
+    assert lk.times(t + 0.01)["L"] is not None
+    assert lk.times(t + CFG["fresh_stale_s"] + 0.2)["L"] is None
 
 
 # ----------------------------------------------------------------- alignment in fusion

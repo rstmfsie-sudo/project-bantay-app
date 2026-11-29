@@ -30,11 +30,15 @@ from . import timing
 log = logging.getLogger("bantay.rangefinders")
 PICO_VID = 0x2E8A
 STALE_S = 0.5
-# Fixed identity. The id is bound to the Pico peripheral (1 = UART0 GP16/17, 2 = UART1 GP8/9, 3 = I2C0 GP4/5),
-# and the side labels come from the researcher's cover test of 2026-11-28: covering the RIGHT sensor dropped the
-# GP17 reading, covering the LEFT sensor dropped the GP9 reading. This must match firmware SENSORS exactly;
-# parse_line rejects any line whose id and position disagree with this table.
-SENSORS = {1: ("TF-Luna Right", "R"), 2: ("TF-Luna Left", "L"), 3: ("TF-Luna Rear", "B")}
+# Fixed identity. The id is bound to the Pico peripheral (1 = UART0 GP16/17, 2 = UART1 GP8/9, 3 = I2C0 GP4/5)
+# and no pin has ever changed. The SIDE LABELS were set on 2026-11-29 by the researcher's cover test, run on
+# firmware 3.0 with the display and both lamps working: covering the sensor PHYSICALLY ON THE RIGHT moved the
+# L channel - the left reading changed, the left lamp lit, and the left value on the display changed. That
+# makes UART0 the LEFT sensor and UART1 the RIGHT one. It reverses a 2026-11-28 cover test which had looked
+# at one output only; the 2026-11-29 test agreed across three outputs at once.
+# This must match firmware SENSORS exactly (a test asserts it), and parse_line rejects any line whose id and
+# position disagree with this table.
+SENSORS = {1: ("TF-Luna Left", "L"), 2: ("TF-Luna Right", "R"), 3: ("TF-Luna Rear", "B")}
 POS_TO_ID = {pos: sid for sid, (_, pos) in SENSORS.items()}
 PICO_STATUSES = {"OK", "WEAK", "STALE", "NODATA", "BADFRAMES"}
 SEQ_PERIOD = 1000000        # firmware: seq = (seq + 1) % 1000000

@@ -96,8 +96,13 @@ def test_the_buzzer_is_gone_so_gp15_belongs_to_the_backlight(fw):
 def test_the_sensor_logic_is_untouched_by_the_display_work(fw):
     """The display must not have cost a single byte of the tested measurement path."""
     old = _load(ROOT / "firmware" / "pico_backup" / "main_v2.2_2026-11-29.py", "bantay_fw_v22")
-    assert (fw.SENSORS, fw.POS_ID, fw.LAMP_PINS, fw.IND_BLINK_MS) == \
-           (old.SENSORS, old.POS_ID, old.LAMP_PINS, old.IND_BLINK_MS)
+    # The PINS and interfaces must be identical. The SIDE LABELS deliberately are not: the cover test of
+    # 2026-11-29 moved them, so id 1 (UART0) is now LEFT and id 2 (UART1) is RIGHT.
+    pins = lambda mod: {i: (iface, pn) for i, _n, _p, iface, pn in mod.SENSORS}
+    assert pins(fw) == pins(old), "no sensor pin or peripheral may change"
+    assert {p for _i, _n, p, _if, _pn in fw.SENSORS} == {"L", "R", "B"}
+    assert fw.POS_ID == {"L": 1, "R": 2, "B": 3}
+    assert (fw.LAMP_PINS, fw.IND_BLINK_MS) == (old.LAMP_PINS, old.IND_BLINK_MS)
     assert (fw.DANGER_CM, fw.WARNING_CM, fw.CAUTION_CM) == (old.DANGER_CM, old.WARNING_CM, old.CAUTION_CM)
     assert (fw.STALE_MS, fw.PERIOD_MS, fw.FRAME_LEN) == (old.STALE_MS, old.PERIOD_MS, old.FRAME_LEN)
     for lvl in range(4):

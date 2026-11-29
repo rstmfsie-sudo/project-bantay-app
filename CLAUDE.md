@@ -28,13 +28,18 @@ Only then report the change as done.
 
 - A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware from `firmware/pico_rangefinders/main.py`.
   The three range finders are **TF-Luna**. The pins were confirmed from the program on the Pico:
-  - **Right: UART0, GP16/17** (pins 21/22).
-  - **Left: UART1, GP8/9** (pins 11/12).
+  - **Left: UART0, GP16/17** (pins 21/22).
+  - **Right: UART1, GP8/9** (pins 11/12).
   - Rear: I2C0, GP4/5 (pins 6/7), address 0x10. Sensor ground: pin 23.
-  All three answered in a live test on 2026-11-27. **The left/right labels were swapped on 2026-11-28** after
-  the user's cover test (covering the right sensor dropped GP17; covering the left dropped GP9) - the code had
-  them the other way round until then. `firmware SENSORS` and `backend/rangefinders.py SENSORS` must stay
-  equal; a test asserts it, and `parse_line` rejects readings whose id and side disagree.
+  All three answered in a live test on 2026-11-27. **THE PINS HAVE NEVER CHANGED.**
+  The left/right labels have been set twice and the **2026-11-29 result above is the current one**. A cover
+  test on 2026-11-28 concluded UART0 = RIGHT. A second cover test on 2026-11-29, run on firmware 3.0 with the
+  display and both lamps working, contradicted it: covering the sensor **physically on the right** moved the
+  `L` channel - the left reading changed, the left lamp lit and the left value on the display changed. Three
+  independent outputs agreed, against one output in the earlier test, so UART0 is LEFT and UART1 is RIGHT.
+  `firmware SENSORS` and `backend/rangefinders.py SENSORS` must stay equal; a test asserts it, and
+  `parse_line` rejects readings whose id and side disagree. If a future cover test disagrees again, change
+  only these labels - never a pin.
   Firmware v2.2 adds the indicator lamps and is the first version that reads USB input, for
   `$TEST,<channel>,<0|1>` only. **The Pico still ran v2.1 as of 2026-11-28**, and v2.1 sends the OLD side
   labels, so the 1.2 app rejects its left and right readings as an id/position mismatch and only the rear

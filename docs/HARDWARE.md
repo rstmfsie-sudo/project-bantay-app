@@ -57,20 +57,26 @@ T-mini Plus: 4.8–5.2 V. Use a USB port or powered hub that can supply the moto
 
 ## Three TF-Luna sensors on the Pico W (vehicle monitoring)
 
-### Wiring: pins confirmed on the real Pico (2026-11-27), sides corrected (2026-11-28)
+### Wiring: pins confirmed on the real Pico (2026-11-27), sides settled (2026-11-29)
 The researcher reported Left GP17, Right GP9, Rear GP4/GP5. On those numbers alone, GP5 and GP9 looked like a
 UART1 conflict (both are UART1 RX pins). Before uploading anything, the program already on the Pico was read
 back (saved in `firmware/pico_backup/main_before_v2_2026-11-27.py`). It shows the real configuration.
 
-On 2026-11-28 the **side labels were found to be the wrong way round** and were corrected. The researcher ran a
-cover test: covering the sensor physically on the **right** made the **GP17** reading drop, and covering the
-**left** one made **GP9** drop. Until then both the firmware and the app called UART0 the left sensor. The pin
-numbers never changed; only which side each one is mounted on.
+The **side labels have been set twice**, and the 2026-11-29 result is the current one. **No pin number has
+ever changed** — only which side each sensor is mounted on.
+
+- **2026-11-28, superseded.** A cover test was read as showing that covering the sensor physically on the
+  right dropped the GP17 reading, so the labels were swapped to make UART0 the right sensor.
+- **2026-11-29, current.** A second cover test was run on firmware 3.0, with the display and both indicator
+  lamps working, so three outputs could be watched at once. Covering the sensor **physically on the right**
+  moved the **`L`** channel: the left reading changed, the **left lamp** lit, and the **left value on the
+  display** changed. Three independent outputs agreeing beats one, so the labels went back:
+  **UART0 (GP16/17) is LEFT, UART1 (GP8/9) is RIGHT.**
 
 | Sensor | Side | Interface | Pins | Physical pins |
 |---|---|---|---|---|
-| 1 | **Right** | UART mode, **UART0** | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX | 21, 22 |
-| 2 | **Left** | UART mode, **UART1** | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX | 11, 12 |
+| 1 | **Left** | UART mode, **UART0** | GP16 TX → TF-Luna RX, TF-Luna TX → GP17 RX | 21, 22 |
+| 2 | **Right** | UART mode, **UART1** | GP8 TX → TF-Luna RX, TF-Luna TX → GP9 RX | 11, 12 |
 | 3 | Rear | **I2C mode**, **I2C0**, address 0x10 | GP4 SDA, GP5 SCL (TF-Luna pin 5 grounded) | 6, 7 |
 
 Sensor ground: physical pin 23. TF-Luna supply through the existing HW-131 arrangement, reported working.

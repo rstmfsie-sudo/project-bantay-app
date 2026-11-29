@@ -1160,7 +1160,7 @@ export function Hardware() {
             <thead><tr><th>Sensor</th><th>Pico pin</th><th>Status</th><th>Distance</th><th>Raw</th><th>Age</th><th>Last good</th><th>Signal</th><th>Frames ok / bad</th></tr></thead>
             <tbody>{(rf?.sensors ?? []).map((b) => (
               <tr key={b.pos}><td><span className="beam-chip" style={{ background: BEAM_COLOR[b.pos] }} />{b.name}</td>
-                <td className="mono">{b.pos === "L" ? "GP8/9 · UART1" : b.pos === "R" ? "GP16/17 · UART0" : "GP4/5 · I2C0"}</td>
+                <td className="mono">{b.pos === "L" ? "GP16/17 · UART0" : b.pos === "R" ? "GP8/9 · UART1" : "GP4/5 · I2C0"}</td>
                 <td><span className="chip" title={b.fresh ? "" : "No line from this sensor within the freshness window"}>
                   <span className={`dot ${b.status === "OK" ? "ok" : b.status === "SIMULATED" ? "warn" : b.fresh ? "warn" : ""}`} />{b.status}</span></td>
                 <td className="mono" style={{ fontWeight: 700 }}>{b.m != null ? `${b.m.toFixed(2)} m` : "—"}

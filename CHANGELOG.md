@@ -147,6 +147,26 @@ rear 0.45 m — and requires the left lamp to be GREEN.
 **The lamps are driven by the Pico, not by the app**, so this fix only takes effect once firmware 3.0 is
 uploaded again. Changing the app's setting alone does not change what the lamps do.
 
+### Left and right corrected again, from a three-output cover test (2026-11-29)
+
+**PHYSICAL COVER TEST.** With firmware 3.0 running, the researcher covered the sensor **physically on the
+right** and watched three outputs at once: the shell showed the **left** lines change, the lamp **physically
+on the left** lit, and the **left** value on the display changed. So the sensor reporting as `L` is the one
+mounted on the right.
+
+**The id-to-side binding is now UART0 (GP16/17) = LEFT and UART1 (GP8/9) = RIGHT.** This reverses the
+2026-11-28 correction, which had been made from a single output. The 2026-11-29 test agreed across three
+independent outputs, so it wins.
+
+**No pin, peripheral or wire changed.** Only the side label bound to each sensor id moved, in both places at
+once, as the brief requires: `firmware/pico_rangefinders/main.py` `SENSORS` and `backend/rangefinders.py`
+`SENSORS`. A test asserts the two tables are equal and that every sensor's interface and pins are unchanged
+from firmware 2.2, and `parse_line` still rejects any reading whose id and side disagree. The Hardware tab's
+pin column was wrong in the same direction and is fixed.
+
+The `$TFL` fixture helper in the tests now looks the side up from `rangefinders.SENSORS` instead of
+hard-coding it, so this class of breakage cannot recur the next time the bench says otherwise.
+
 ### Still to do in 1.3.0
 
 Stages C to G of `docs/AUDIT_1.3.0.md`: sound and Traffic Mode work, browser and mobile access with

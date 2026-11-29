@@ -17,6 +17,8 @@ import math
 from .alerting import LEVELS, SIDES, raw_level
 TFL_SIDE = {"L": "left", "R": "right", "B": "rear"}
 TFL_NAMES = {"L": "TF-Luna Left", "R": "TF-Luna Right", "B": "TF-Luna Rear"}   # keep equal to rangefinders.SENSORS
+# NOTE: these map a POSITION to a name, so they did not change when the id-to-side binding was corrected on
+# 2026-11-29. What changed is which Pico peripheral reports position "L"; see backend/rangefinders.SENSORS.
 
 
 def _rot(x, y, deg):
