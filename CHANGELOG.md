@@ -167,6 +167,20 @@ pin column was wrong in the same direction and is fixed.
 The `$TFL` fixture helper in the tests now looks the side up from `rangefinders.SENSORS` instead of
 hard-coding it, so this class of breakage cannot recur the next time the bench says otherwise.
 
+### A wrong-firmware mismatch is now named instead of looking like two dead sensors
+
+This failure has cost two bench sessions. The id-to-side table lives in both the firmware and the app, and
+`parse_line` rightly refuses a reading whose two halves disagree - but it refused them **silently**, so a
+Pico running a build from before the last left/right correction looked exactly like two dead sensors, while
+its own lamps and display carried on using the old sides. On 2026-11-29 the live link read 8195 good lines
+against **12184 rejected**, with left and right both OFFLINE and only the rear working.
+
+The link now recognises that specific case and says so where the researcher looks: *WRONG FIRMWARE: sensor 1
+says R but should say L... Re-upload firmware/pico_rangefinders/main.py with Thonny.* It is logged once per
+sensor rather than per line, reported in `side_mismatches`, and cleared when the port is reopened so a
+re-upload is believed. A corrupt line is still counted as a bad line and is never blamed on the firmware
+version.
+
 ### Still to do in 1.3.0
 
 Stages C to G of `docs/AUDIT_1.3.0.md`: sound and Traffic Mode work, browser and mobile access with

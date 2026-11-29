@@ -316,3 +316,39 @@ def test_the_brief_s_bearings_hold_in_the_vehicle_frame():
     assert sector(math.cos(math.radians(90)), math.sin(math.radians(90))) == "left"
     assert sector(math.cos(math.radians(-90)), math.sin(math.radians(-90))) == "right"
     assert sector(-1.0, 0.0) == "rear"
+
+
+# ----------------------------------------------------------------- the wrong-firmware trap
+def test_the_old_side_table_is_named_as_wrong_firmware_not_a_dead_sensor():
+    """The failure that cost two bench sessions: a Pico running a build from before a side correction.
+
+    parse_line is right to refuse a reading whose id and side disagree, but refusing it silently looks
+    exactly like two dead sensors, while the Pico's own lamps and display keep using the old sides.
+    """
+    from backend.rangefinders import side_mismatch
+    lk, t = link(), 1000.0
+    # what a pre-correction firmware sends: id 1 calls itself R, id 2 calls itself L
+    for body in ("TFL,7,1234,1,R,234,800,OK", "TFL,7,1234,2,L,300,800,OK"):
+        cs = 0
+        for ch in body:
+            cs ^= ord(ch)
+        assert lk.handle_line("$%s*%02X" % (body, cs), now=t) is False
+    assert lk.status.side_mismatches == {1: ("R", "L"), 2: ("L", "R")}
+    assert side_mismatch("nonsense") is None
+
+
+def test_a_sensor_that_agrees_with_the_table_raises_no_mismatch():
+    lk, t = link(), 1000.0
+    assert lk.handle_line(tfl(1, 1000, 1, 150), now=t) is True
+    assert lk.status.side_mismatches == {}
+
+
+def test_a_corrupt_line_is_not_blamed_on_the_firmware_version():
+    lk, t = link(), 1000.0
+    assert lk.handle_line("$TFL,garbage*00", now=t) is False
+    assert lk.status.lines_bad == 1 and lk.status.side_mismatches == {}
+
+
+# The verdict is cleared when the serial thread reopens the port, so a re-upload is believed. That lives in
+# the thread's connect block and is exercised by test_link_over_loopback_serial_with_reconnect; a unit test
+# that set and then read back the same dict would assert nothing, so there is none here.

@@ -59,6 +59,32 @@ def checksum_ok(line: str) -> str | None:
         return None
 
 
+def side_mismatch(line: str) -> tuple | None:
+    """If `line` is a well-formed $TFL whose id and side disagree with SENSORS, return (id, sent, expected).
+
+    This is the failure that has now cost two bench sessions. The firmware and the app each hold the
+    id-to-side table, and parse_line rightly refuses a reading whose two halves disagree - but refusing it
+    silently looks like a dead sensor, when the real cause is that the Pico is running a build from before
+    the table was last corrected. Called only for lines parse_line already rejected, so it costs nothing on
+    the normal path.
+    """
+    body = checksum_ok(line)
+    if body is None:
+        return None
+    f = body.split(",")
+    if len(f) != 8 or f[0] != "TFL":
+        return None
+    try:
+        sid = int(f[3])
+    except ValueError:
+        return None
+    sent = f[4]
+    expected = SENSORS.get(sid, (None, None))[1]
+    if expected is None or sent == expected or f[7] not in PICO_STATUSES:
+        return None
+    return sid, sent, expected
+
+
 def parse_line(line: str) -> dict | None:
     """Validate and decode one Pico line. Returns None for anything malformed or inconsistent."""
     body = checksum_ok(line)
@@ -170,6 +196,9 @@ class LinkStatus:
     rate_hz: float = 0.0
     lines_ok: int = 0
     lines_bad: int = 0
+    # Lines refused because the Pico's id-to-side table disagrees with this app's: {id: (sent, expected)}.
+    # A non-empty value means the firmware needs re-uploading, not that a sensor has failed.
+    side_mismatches: dict = field(default_factory=dict)
     errors: list = field(default_factory=list)
     last_t: float | None = None
     connects: int = 0
@@ -319,6 +348,14 @@ class RangefinderLink(threading.Thread):
         if msg is None:
             if raw.strip():
                 st.lines_bad += 1
+                mm = side_mismatch(raw)
+                if mm:
+                    sid, sent, expected = mm
+                    if st.side_mismatches.get(sid) != (sent, expected):
+                        log.warning("Pico sensor %d calls itself %s; this app expects %s. The firmware on "
+                                    "the Pico predates the last side correction: re-upload "
+                                    "firmware/pico_rangefinders/main.py.", sid, sent, expected)
+                    st.side_mismatches[sid] = (sent, expected)
             return False
         st.lines_ok += 1
         st.last_t = now
@@ -395,6 +432,7 @@ class RangefinderLink(threading.Thread):
                 time.sleep(2)
                 continue
             st.connects += 1
+            st.side_mismatches = {}        # a different Pico, or a re-uploaded one, deserves a fresh verdict
             self.clock.reset("serial port reopened")
             self._ser, st.port = ser, port
             st.state, st.message = "stale", "Connected; waiting for TF-Luna lines (is BANTAY firmware v2 on the Pico?)"
@@ -417,7 +455,18 @@ class RangefinderLink(threading.Thread):
                     fresh = st.last_t is not None and now - st.last_t < 1.0
                     st.state = "connected" if fresh else "stale"
                     if fresh:
-                        st.message = f"Receiving · firmware {st.firmware or '?'}"
+                        if st.side_mismatches:
+                            # Do not report this as healthy. Every reading from these sensors is being
+                            # thrown away, and the lamps and display on the Pico are using the old sides.
+                            bad = ", ".join(
+                                f"sensor {sid} says {sent} but should say {exp}"
+                                for sid, (sent, exp) in sorted(st.side_mismatches.items()))
+                            st.message = (f"WRONG FIRMWARE: {bad}. The Pico is running a build from before "
+                                          f"the last left/right correction, so its readings are refused and "
+                                          f"its lamps and display show the old sides. Re-upload "
+                                          f"firmware/pico_rangefinders/main.py with Thonny.")
+                        else:
+                            st.message = f"Receiving · firmware {st.firmware or '?'}"
             except Exception as e:                                       # unplugged mid-stream, etc.
                 st.state, st.message = "error", f"Lost the Pico: {type(e).__name__}"
                 log.warning("pico: %s", e)
