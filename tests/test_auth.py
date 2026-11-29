@@ -186,7 +186,11 @@ def test_the_bootstrap_account_must_change_its_password_before_anything_else(ano
     pw = "starting-password-for-this-test"
     monkeypatch.setenv(auth.ENV_INITIAL, pw)
     _clear_limits()
-    engine.db.delete_user("admin")
+    # ensure_bootstrap_account() keys off whether ANY account exists, which is right for a first run but
+    # means this test has to start from an empty table: other tests in this file create a monitoring user.
+    for u in engine.db.users():
+        engine.db.delete_user(u["username"])
+    assert engine.db.user_count() == 0
     from backend.app import ensure_bootstrap_account
     created = ensure_bootstrap_account()
     assert created["created"] is True

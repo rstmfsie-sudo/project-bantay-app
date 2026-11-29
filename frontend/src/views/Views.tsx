@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, Diagnostics, DisplayState, fmt, FRESHNESS_LABEL, FRESHNESS_TONE, IdentifyJob, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
+import { api, Benchmark, CAT_COLOR, CATEGORIES, Config, DATA_LABEL, Diagnostics, DisplayState, fmt, FRESHNESS_LABEL, FRESHNESS_TONE, IdentifyJob, SimState, LEVEL_COLOR, LEVEL_NAME, lidarState, METHOD_LABEL, MLMeta, MOTION_LABEL, MotionModel, Observation, OPT_PROFILES, POS_NAME, RF, RISK_TONE, setSource, Status, Track, TFLSensor, useAudio, useLive, useToast } from "../api";
 import type { ViewProps } from "../App";
 import Iso3D, { Beam, Prim, roundedRect } from "../Iso3D";
 import { tfLuna } from "../sensors3d";
@@ -1084,6 +1084,118 @@ export function DisplayCard() {
   );
 }
 
+export function ScenarioCard() {
+  const [s, setS] = useState<SimState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const load = useCallback(async () => {
+    try { setS(await api<SimState>("/api/simulation")); } catch { /* the card simply shows nothing */ }
+  }, []);
+  useEffect(() => {
+    void load();
+    const h = setInterval(load, 400);
+    return () => clearInterval(h);
+  }, [load]);
+  const act = async (action: string, extra: Record<string, unknown> = {}) => {
+    setBusy(true);
+    try { setS(await api<SimState>("/api/simulation/control", { method: "POST", json: { action, ...extra } })); }
+    catch (e) { toast({ title: "That didn't work", body: (e as Error).message, kind: "bad" }); }
+    finally { setBusy(false); }
+  };
+  if (!s) return null;
+  return (
+    <div className="card">
+      <div className="spread">
+        <h3>Simulation scenarios</h3>
+        <span className="chip warn">{s.banner}</span>
+      </div>
+      <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
+        Three scripted scenarios. Every object follows a script, so the same scenario at the same time always
+        produces the same scene and two runs can be compared. Nothing here touches a sensor, and a scenario
+        only renders while the source is Simulation.
+      </p>
+
+      <div style={{ display: "grid", gap: 8 }}>
+        {s.catalogue.map((c) => (
+          <div key={c.id} className={`note ${s.scenario === c.id ? "accent" : ""}`} style={{ fontSize: 12 }}>
+            <div className="spread">
+              <b>{c.name}</b>
+              <button className={`btn sm ${s.scenario === c.id ? "primary" : ""}`} disabled={busy}
+                      onClick={() => act("start", { scenario: c.id })}>
+                {s.scenario === c.id ? "Restart" : "Start"}
+              </button>
+            </div>
+            <div className="faint" style={{ marginTop: 4, lineHeight: 1.5 }}>{c.summary}</div>
+            <div className="faint mono" style={{ marginTop: 4 }}>
+              {c.duration_s}s · {c.objects} objects · {c.events} timeline events
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {s.active && <>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 12, alignItems: "center" }}>
+          {s.running
+            ? <button className="btn sm" disabled={busy} onClick={() => act("pause")}>Pause</button>
+            : <button className="btn sm primary" disabled={busy || s.finished} onClick={() => act("resume")}>Resume</button>}
+          <button className="btn sm" disabled={busy} onClick={() => act("reset")}>Reset</button>
+          <button className="btn sm" disabled={busy} onClick={() => act("restart")}>Restart</button>
+          <button className="btn sm" disabled={busy} onClick={() => act("stop")}>Stop</button>
+          <span className="faint" style={{ fontSize: 12, marginLeft: 6 }}>Speed</span>
+          {[0.5, 1, 2, 4].map((v) => (
+            <button key={v} className={`btn sm ${s.speed === v ? "primary" : ""}`} disabled={busy}
+                    onClick={() => act(s.running ? "resume" : "pause", { speed: v })}>{v}×</button>))}
+        </div>
+
+        <div className="kv" style={{ fontSize: 12, marginTop: 10 }}>
+          <span>state</span>
+          <span>{s.finished ? "finished" : s.running ? "running" : "paused"}
+            {!s.rendering && <span className="chip bad" style={{ marginLeft: 6 }}>not rendering</span>}</span>
+          <span>scenario time</span>
+          <span className="mono">{s.t_s.toFixed(1)} s of {s.duration_s?.toFixed(0)} s · run {s.runs}</span>
+        </div>
+        {s.blocked && <div className="note" style={{ marginTop: 8, fontSize: 12 }}>{s.blocked}</div>}
+
+        <h4 style={{ margin: "14px 0 6px", fontSize: 12.5, textTransform: "uppercase", letterSpacing: .4 }}>
+          Timeline
+        </h4>
+        <div style={{ fontSize: 12, display: "grid", gap: 4 }}>
+          {s.timeline.map((e) => (
+            <div key={e.t_s} style={{ display: "flex", gap: 8, opacity: e.passed ? 1 : 0.45 }}>
+              <span className="mono" style={{ minWidth: 42, textAlign: "right" }}>{e.t_s.toFixed(0)}s</span>
+              <span>{e.passed ? "●" : "○"}</span>
+              <span>{e.text}</span>
+            </div>))}
+        </div>
+
+        <h4 style={{ margin: "14px 0 6px", fontSize: 12.5, textTransform: "uppercase", letterSpacing: .4 }}>
+          Scripted objects
+        </h4>
+        <div style={{ overflowX: "auto" }}>
+          <table className="t" style={{ fontSize: 11.5 }}>
+            <thead><tr><th>Object</th><th>x (fwd)</th><th>y (left)</th><th>Speed</th><th>Moving</th></tr></thead>
+            <tbody>
+              {s.objects.map((o) => (
+                <tr key={o.index}>
+                  <td>{o.kind}</td>
+                  <td className="mono">{o.x.toFixed(2)} m</td>
+                  <td className="mono">{o.y.toFixed(2)} m</td>
+                  <td className="mono">{o.speed_mps.toFixed(2)} m/s</td>
+                  <td>{o.moving ? "yes" : "standing"}</td>
+                </tr>))}
+            </tbody>
+          </table>
+        </div>
+        <div className="faint" style={{ fontSize: 11.5, marginTop: 6 }}>
+          Positions are the script's own, in the vehicle frame: x forward, y to the left. The timeline
+          describes what the script is doing, not what the app detected.
+        </div>
+      </>}
+      <div className="faint" style={{ fontSize: 11.5, marginTop: 10 }}>{s.note}</div>
+    </div>
+  );
+}
+
 export function Hardware() {
   const { status: s, rf } = useLive();
   const toast = useToast();
@@ -1410,6 +1522,7 @@ export function DigitalTwin({ go }: ViewProps) {
         Their score says how well they do on more simulation, not on your real road. Train on "Both" once you've labeled real objects:
         the score on real objects is the one to trust.
       </div>
+      <div style={{ marginBottom: 14 }}><ScenarioCard /></div>
       <div className="card" style={{ marginBottom: 14 }}>
         <div className="row" style={{ gap: 22 }}>
           <label className="field">How high is the LiDAR above the road?

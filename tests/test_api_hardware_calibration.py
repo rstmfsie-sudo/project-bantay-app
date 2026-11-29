@@ -473,3 +473,85 @@ def test_background_points_are_not_sent_to_the_radar_page():
     frame = {"t": now, "t_wall": now, "points": [[px, py, 0]]}
     _step, dms = engine.radar_sectors(frame, cfg, now)
     assert all(d == 0 for d in dms)
+
+
+# ----------------------------------------------------------------------------- scripted simulation (Phase 15)
+def test_the_simulation_endpoint_lists_the_three_scenarios(cl):
+    s = cl.get("/api/simulation").json()
+    assert [c["id"] for c in s["catalogue"]] == ["urban", "approach", "crossing"]
+    assert s["banner"] == "SIMULATION - NOT REAL HARDWARE DATA"
+    assert s["active"] is False
+
+
+def test_a_scenario_can_be_started_paused_and_reset_through_the_api(cl):
+    started = cl.post("/api/simulation/control", json={"action": "start", "scenario": "approach"}).json()
+    assert started["scenario"] == "approach" and started["running"] is True
+    paused = cl.post("/api/simulation/control", json={"action": "pause"}).json()
+    assert paused["running"] is False
+    reset = cl.post("/api/simulation/control", json={"action": "reset"}).json()
+    assert reset["t_s"] == 0.0
+    cl.post("/api/simulation/control", json={"action": "stop"})
+
+
+def test_a_bad_simulation_request_is_refused(cl):
+    assert cl.post("/api/simulation/control", json={"action": "fly"}).status_code == 400
+    assert cl.post("/api/simulation/control",
+                   json={"action": "start", "scenario": "nope"}).status_code == 400
+    assert cl.post("/api/simulation/control",
+                   json={"action": "start", "scenario": "urban", "speed": 99}).status_code == 400
+
+
+def test_a_scenario_is_not_rendered_while_the_source_is_real_hardware(cl):
+    """It must never overwrite a live measurement, so it only renders under Simulation."""
+    cl.patch("/api/config", json={"source": "serial"})
+    s = cl.post("/api/simulation/control", json={"action": "start", "scenario": "urban"}).json()
+    assert s["active"] is True and s["rendering"] is False
+    assert "nothing is being rendered" in s["blocked"]
+    cl.post("/api/simulation/control", json={"action": "stop"})
+
+
+def test_the_simulation_timeline_comes_back_with_the_scene(cl):
+    cl.post("/api/simulation/control", json={"action": "start", "scenario": "crossing"})
+    s = cl.get("/api/simulation").json()
+    assert len(s["objects"]) == 2
+    assert s["timeline"] and all("text" in e and "t_s" in e for e in s["timeline"])
+    cl.post("/api/simulation/control", json={"action": "stop"})
+
+
+def test_a_monitoring_user_cannot_drive_the_simulation():
+    from fastapi.testclient import TestClient
+    from backend import auth
+    from conftest import sign_in
+    with TestClient(app) as c:
+        sign_in(c, username="watcher2", password="watcher2-password", role=auth.MONITOR)
+        assert c.post("/api/simulation/control", json={"action": "start"}).status_code == 403
+        assert c.get("/api/simulation").status_code == 200
+
+
+# ----------------------------------------------------------------------------- dataset inspection (Phase 10)
+def test_the_dataset_inspection_counts_the_real_store(cl):
+    d = cl.get("/api/dataset/inspection").json()
+    for k in ("samples", "observations", "detections", "calibration_runs", "corrections", "profiles"):
+        assert isinstance(d["tables"][k], int), k
+    for k in ("object_classes", "movement_states", "distinct_labelled_objects", "total"):
+        assert k in d["human_labels"], k
+    for k in ("rows_with_time", "backwards_steps", "max_gap_s"):
+        assert k in d["timestamps"], k
+
+
+def test_the_inspection_refuses_to_claim_a_real_score_without_human_labels(cl):
+    """The point of Phase 10A: the verdict is derived from a live count, not from a comment."""
+    d = cl.get("/api/dataset/inspection").json()
+    if d["human_labels"]["total"] == 0:
+        assert d["can_train_on_real_labels"] is False
+        assert "NO human labels" in d["verdict"]
+        assert "none of their scores is a real-world figure" in d["verdict"]
+        assert all(m["accuracy_is_real"] is False for m in d["models_on_disk"])
+    assert d["how_to_change_it"], "it must say what would change the answer"
+
+
+def test_the_inspection_never_calls_a_simulated_score_real(cl):
+    d = cl.get("/api/dataset/inspection").json()
+    for m in d["models_on_disk"]:
+        if m["training_data"] in ("simulated", "twin", None):
+            assert m["accuracy_is_real"] is False, m["name"]

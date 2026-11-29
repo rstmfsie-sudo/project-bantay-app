@@ -293,6 +293,137 @@ class Engine:
             if rad is not None:
                 self.rf.send_radar(rad[0], rad[1])
 
+    # ------------------------------------------------------------ dataset inspection (Phase 10)
+    def dataset_inspection(self) -> dict:
+        """Answer Phase 10A from the ACTUAL database rather than from memory.
+
+        Every number below is counted now, from this machine's store. The point is that a claim about what
+        can be trained has to be checked against what exists, and in this project what exists is mostly
+        nothing: there are no human labels at all, so no model here has a known real-world accuracy. Saying
+        that from a live count is worth more than saying it from a comment.
+        """
+        import collections
+        import statistics
+
+        db = self.db
+        samples = db.samples()
+        obs = db.observations(limit=100000)
+        # detections() returns (total, rows): the total is the true row count, the rows are the page.
+        det_total, det = db.detections(limit=100000)
+
+        # ---- labels: the only thing that could make a model's score mean anything
+        label_counts = collections.Counter(r["label"] for r in samples if r.get("label"))
+        sessions = {(r.get("session"), r.get("track_id")) for r in samples}
+        motion_labels = collections.Counter(
+            r["actual_motion"] for r in obs if r.get("actual_motion"))
+        target_labels = collections.Counter(
+            r["actual_target"] for r in obs if r.get("actual_target"))
+
+        # ---- temporal sequences, which a GRU needs and a single frame cannot provide
+        per_track = collections.Counter()
+        for r in det:
+            if r.get("track_id") is not None:
+                per_track[(round(float(r["ts"]) / 600), r["track_id"])] += 1
+        seq_len = 8
+        usable_sequences = sum(1 for n in per_track.values() if n >= seq_len)
+
+        # ---- timestamp quality, measured rather than assumed
+        ts = sorted(float(r["ts"]) for r in det if r.get("ts"))
+        gaps = [b - a for a, b in zip(ts, ts[1:])] if len(ts) > 1 else []
+        backwards = sum(1 for g in gaps if g < 0)
+
+        # ---- what the sensors actually delivered, where it was recorded
+        measured = [r for r in obs if r.get("measured_m") is not None]
+        invalid = len(obs) - len(measured)
+
+        models = []
+        for name, holder in (("Random Forest (classifier.joblib)", self.ml),
+                             ("PointNet-style network (pointnet.pt)", self.nn)):
+            meta = getattr(holder, "meta", None) or {}
+            models.append({"name": name, "available": bool(getattr(holder, "available", False)),
+                           "training_data": meta.get("training_data"), "version": meta.get("version"),
+                           "accuracy": meta.get("accuracy"),
+                           "accuracy_is_real": meta.get("training_data") == "real"})
+        mn = self.motion_model_state()
+        models.append({"name": "Movement GRU (motionnet.pt)", "available": bool(mn.get("available")),
+                       "training_data": "simulated", "version": mn.get("version"),
+                       "accuracy": (mn.get("evaluation") or {}).get("accuracy"),
+                       "accuracy_is_real": False})
+
+        can_train_real = bool(label_counts) and len(sessions) >= 2
+        return {
+            "counted_at": time.time(),
+            "store": str(DATA),
+            "tables": {
+                "samples": len(samples), "observations": len(obs), "detections": det_total,
+                "calibration_runs": len(db.calib_runs(limit=100000)),
+                "corrections": len(db.corrections()), "profiles": len(db.profiles()),
+            },
+            "human_labels": {
+                "object_classes": dict(label_counts),
+                "distinct_labelled_objects": len([x for x in sessions if x[1] is not None]),
+                "movement_states": dict(motion_labels),
+                "observed_targets": dict(target_labels),
+                "total": sum(label_counts.values()) + sum(motion_labels.values()),
+            },
+            "sequences": {
+                "window": seq_len,
+                "tracks_seen": len(per_track),
+                "tracks_long_enough": usable_sequences,
+                "note": ("A movement model needs several consecutive frames of the SAME object. Tracks are "
+                         "counted from the detection log, which records a track only every log_interval_s, "
+                         "so this is a lower bound on what a recording could yield."),
+            },
+            "timestamps": {
+                "rows_with_time": len(ts),
+                "span_s": (ts[-1] - ts[0]) if len(ts) > 1 else 0.0,
+                "median_gap_s": statistics.median(gaps) if gaps else None,
+                "max_gap_s": max(gaps) if gaps else None,
+                "backwards_steps": backwards,
+            },
+            "measurements": {
+                "observations_with_a_measurement": len(measured),
+                "observations_without_one": invalid,
+            },
+            "models_on_disk": models,
+            # The verdict, stated plainly, because this is the question the brief keeps returning to.
+            "can_train_on_real_labels": can_train_real,
+            "verdict": (
+                "There are human labels in the store, so a model trained on them would have a real-world "
+                "score worth quoting. Split by session so no frame of one object appears in two subsets."
+                if can_train_real else
+                "There are NO human labels in this store: no object classes and no movement states. Every "
+                "model in the project is therefore trained on digital-twin data, and none of their scores "
+                "is a real-world figure. Nothing can honestly be reported as real accuracy until the "
+                "researcher labels real objects, and no amount of further modelling changes that."),
+            "how_to_change_it": [
+                "Label real objects: Dataset Manager, or the Follow control on a tracked object.",
+                "Record real movement: the field observations store keeps what you SAW separately from what "
+                "a model guessed, which is what makes a movement label trustworthy.",
+                "Run a calibration against measured distances, so the distances the labels sit on are "
+                "themselves checked.",
+            ],
+        }
+
+    # ------------------------------------------------------------ scripted simulation (Phase 15)
+    def simulation_state(self) -> dict:
+        """What the scripted simulation is doing, plus the catalogue of the three scenarios."""
+        cfg = self.cfg.get()
+        v = self.sim.runner.view()
+        v["source"] = cfg["source"]
+        # A scenario is only ever rendered while the source is Simulation, so it cannot overwrite a live
+        # measurement. If the source is something else, say so rather than implying the scenario is live.
+        v["rendering"] = cfg["source"] == "simulation" and v["active"]
+        if v["active"] and cfg["source"] != "simulation":
+            v["blocked"] = ("A scenario is loaded but the source is %s, so nothing is being rendered. "
+                            "Switch the source to Simulation to run it." % cfg["source"])
+        return v
+
+    def simulation_control(self, action: str, scenario=None, speed=None) -> dict:
+        """start / pause / resume / reset / restart / stop. Never touches the live sensors."""
+        self.sim.runner.control(action, scenario, speed)
+        return self.simulation_state()
+
     def lan_addresses(self, cfg=None) -> dict:
         """Where the interface can be reached, and whether it is actually listening there.
 

@@ -308,10 +308,58 @@ the bootstrap value - while `.env` and `.env.*` are gitignored.
 - Two bugs fixed on the way: `_Result` carried no `rowcount`, so `delete_user` would have raised; and the
   process-wide rate limiter leaked between tests, which was a test-isolation fault rather than a product one.
 
+### Stage E - three repeatable simulation scenarios, and what the data actually supports (Phases 15, 10)
+
+**Three scripted scenarios**, in a new `backend/scenarios.py`, replacing random traffic with something a
+result can be compared against. Every object's position is a closed-form function of the scenario's own
+clock, so the same scenario at the same time always produces the same scene; two runners stepped side by
+side are asserted to agree frame for frame.
+
+1. **Urban stop-and-go** - the vehicle stopped, a car parked ahead-right at a fixed 2.4 m, a pedestrian
+   walking the left side at a normal pace, then a motorcycle closing from behind and passing. Built so that
+   nothing should nag: the distances are real and unchanging.
+2. **Approaching vehicle from each side** - right, then left, then rear, each closing from far out to inside
+   the danger threshold, so distances fall and closing speed rises and the warning has to escalate on the
+   correct side.
+3. **Pedestrian crossing and a possible path conflict** - parallel, then across the front, then a stop, then
+   a step back. The point is genuine ambiguity: the app should say UNCERTAIN rather than predict.
+
+**Controls**: start, pause, resume, reset, restart, stop, scenario selection, and a speed multiplier from
+0.25x to 4x. The runner keeps its own clock rather than reading the wall clock, so a pause is exact to the
+millisecond and a 2x run is the same scenario, not a different one. A finished scenario does not resume; it
+has to be restarted, which is explicit.
+
+**A timeline** per scenario, with the events that have passed marked. The timeline describes what the
+**script** is doing, never what the app detected - that is the thing being judged against it.
+
+**It cannot touch live data.** A scenario renders only while the source is Simulation; load one with the
+source set to real hardware and the state says `rendering: false` and why. A running scenario replaces the
+random traffic entirely rather than mixing with it, because mixing would destroy the repeatability that is
+the whole point. Every view carries `SIMULATION - NOT REAL HARDWARE DATA`.
+
+**The scenarios are tested against their own descriptions**, not just for mechanics: that the parked car
+never moves, that the pedestrian walks parallel at a believable pace, that the right side closes
+monotonically, that the crossing pedestrian genuinely stops and then reverses, and that no script ever puts
+a pedestrian inside the vehicle body. A scenario whose summary did not match its script would be worse than
+no scenario, because it would be quoted in a report.
+
+**Phase 10, answered from the live database rather than from memory.** New `/api/dataset/inspection` counts
+what is actually in the store and derives its verdict from that count. On this machine today: **6544
+detections and 220 alerts, but 0 samples, 0 observations, 0 calibration runs, 0 corrections and no labels of
+any kind.** All three models are present on disk.
+
+So the verdict the endpoint returns is that there are **no human labels at all**, every model in the project
+is trained on digital-twin data, none of their scores is a real-world figure, and no further modelling
+changes that. It also reports what would change the answer - labelling real objects, recording real
+movement in the observations store, and calibrating so the distances the labels sit on are themselves
+checked. No new model was trained, because there is still nothing real to train one on.
+
+- 49 scenario tests, 7 new API tests for the simulation and the inspection.
+
 ### Still to do in 1.3.0
 
-Stages E to G of `docs/AUDIT_1.3.0.md`: the three simulation scenarios, the offline manual, and the
-benchmarks and release.
+Stages F and G of `docs/AUDIT_1.3.0.md`: the offline manual, then the benchmarks, the full test
+matrix, the release acceptance checklist and the release itself.
 
 Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
 researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.

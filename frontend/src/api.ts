@@ -192,6 +192,22 @@ export type DisplayState = {
   /** What a passed physical test did NOT cover. Empty while nothing has been verified at all. */
   not_verified?: string[];
 };
+/** The scripted simulation (Phase 15). Every position is a script, never a sensor reading. */
+export type SimObject = {
+  index: number; kind: string; x: number; y: number; vx: number; vy: number;
+  speed_mps: number; heading: number; moving: boolean;
+};
+export type SimState = {
+  active: boolean; scenario: string | null; name: string | null; summary: string | null;
+  running: boolean; finished: boolean; t_s: number; duration_s: number | null; progress: number;
+  speed: number; runs: number;
+  objects: SimObject[];
+  timeline: { t_s: number; text: string; passed: boolean }[];
+  catalogue: { id: string; name: string; summary: string; duration_s: number; objects: number; events: number }[];
+  actions: string[]; speed_range: number[];
+  simulated: boolean; banner: string; note: string;
+  source?: string; rendering?: boolean; blocked?: string;
+};
 export type Freshness = "CURRENT" | "DELAYED" | "STALE" | "INVALID" | "DISCONNECTED";
 export const FRESHNESS_TONE: Record<Freshness, "ok" | "warn" | "bad" | ""> = {
   CURRENT: "ok", DELAYED: "warn", STALE: "bad", INVALID: "bad", DISCONNECTED: "",

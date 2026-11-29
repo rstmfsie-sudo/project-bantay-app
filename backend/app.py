@@ -684,6 +684,33 @@ def display_page(b: DisplayPage):
     return {**engine.display_state(), "sent": sent}
 
 
+class SimControl(BaseModel):
+    action: str = "start"
+    scenario: str | None = None
+    speed: float | None = None
+
+
+@app.get("/api/dataset/inspection")
+def dataset_inspection():
+    """Phase 10A, answered from the live database: what is actually in the store, and what it supports."""
+    return engine.dataset_inspection()
+
+
+@app.get("/api/simulation")
+def simulation_state():
+    """The scripted simulation: which scenario, where it is, its timeline, and the catalogue."""
+    return engine.simulation_state()
+
+
+@app.post("/api/simulation/control")
+def simulation_control(b: SimControl):
+    """Drive the scripted simulation. It cannot affect the live sensors or the real dataset."""
+    try:
+        return engine.simulation_control(b.action, b.scenario, b.speed)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.get("/api/diagnostics")
 def diagnostics():
     """Why two sensors disagree: every clock, timestamp, freshness state, coordinate frame and per-side

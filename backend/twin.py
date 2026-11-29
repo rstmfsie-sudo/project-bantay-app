@@ -303,6 +303,31 @@ class SimulationThread(threading.Thread):
         self.objects: list[dict] = []
         self.next_spawn = 0.0
         self.static = _edges(static_scene(np.random.default_rng(0)), 0, 0, 0)
+        # When a scripted scenario is running it REPLACES the random traffic, so a run is repeatable.
+        from .scenarios import Runner
+        self.runner = Runner()
+        self._last_tick = None
+
+    def _scripted_edges(self, cfg, now):
+        """Segments for the scripted objects, or None when no scenario is running.
+
+        Scripts are authored in the VEHICLE frame; the simulation frame is that frame offset by the LiDAR
+        mount, so the conversion is a subtraction and nothing else.
+        """
+        dt = 0.0 if self._last_tick is None else max(0.0, now - self._last_tick)
+        self._last_tick = now
+        self.runner.tick(dt)
+        if self.runner.scenario is None:
+            return None, None
+        mx, my = cfg["lidar_mount_x_m"], cfg["lidar_mount_y_m"]
+        segs, reflect = [], []
+        for o in self.runner.objects():
+            prims = model(o["kind"], rng=np.random.default_rng(o["seed"]),
+                          phase=2 * math.pi * o["speed_mps"] / 1.4 * self.runner.t, size=None)
+            e = _edges(slice_at(prims, cfg["mount_height_m"]), o["x"] - mx, o["y"] - my, o["heading"])
+            segs += e
+            reflect += [max_range(o["refl"])] * len(e)
+        return segs, reflect
 
     def _spawn(self, now):
         kind = str(self.rng.choice(CLASSES, p=[0.35, 0.3, 0.1, 0.25]))   # roughly what passes a Leyte roadside
@@ -338,9 +363,25 @@ class SimulationThread(threading.Thread):
         while True:
             if self.engine.cfg.get()["source"] != "simulation":
                 self.objects = []
+                self._last_tick = None      # do not credit the scenario with time spent on real hardware
                 time.sleep(0.5)
                 continue
             now = time.time()
+            cfg_now = self.engine.cfg.get()
+            scripted, scripted_refl = self._scripted_edges(cfg_now, now)
+            if scripted is not None:
+                # A scripted scenario replaces the random traffic entirely: mixing the two would make the
+                # run unrepeatable, which is the one thing these scenarios exist to provide.
+                self.objects = []
+                all_segs = scripted + self.static
+                all_refl = scripted_refl + [12.0] * len(self.static)
+                a, d = raycast(all_segs, all_refl, self.rng, n_rays)
+                self._simulate_tfluna(all_segs, all_refl, now)
+                scan = _Scan(now, a, d)
+                scan.freq_hz = SCAN_HZ
+                self.engine.on_scan(scan)
+                time.sleep(max(0.0, 1.0 / SCAN_HZ - (time.time() - now)))
+                continue
             if now >= self.next_spawn and len(self.objects) < 4:
                 self._spawn(now)
             segs, reflect = [], []
