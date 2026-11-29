@@ -164,7 +164,7 @@ def test_a_stale_host_message_is_not_treated_as_live(fw):
 
 def test_the_main_page_shows_a_sensor_without_data_as_dashes_not_as_safe(fw):
     f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(0, st())}
-    assert f["m_R"][0] == "R --.--m" and f["w_R"][0] == "----"
+    assert f["m_R"][0] == "R --.-- m" and f["w_R"][0] == "----"
     assert f["w_R"][1] == fw.C_GREY, "no reading must not be drawn in the SAFE colour"
 
 
@@ -404,3 +404,174 @@ def test_the_app_decodes_the_firmwares_display_report():
     raw = m.line("LCD,RADAR,1,42,0,-")
     got = parse_line(raw)
     assert got == {"type": "LCD", "page": "RADAR", "ok": True, "frames": 42, "errors": 0, "error": "-"}
+
+
+# --------------------------------------------------------- the opening message
+def test_the_opening_message_says_what_the_project_is(fw):
+    rows = {t for t, _x, _y, _s in fw.splash_lines()}
+    assert "PROJECT BANTAY" in rows
+    assert "Never Ride Blind" in rows
+    assert "v" + fw.FW_VERSION in rows
+
+
+def test_every_opening_row_fits_the_panel_and_is_centred(fw):
+    for text, x, y, scale in fw.splash_lines():
+        assert x >= 0
+        assert x + len(text) * 8 * scale <= fw.TFT_W, text
+        assert y + 8 * scale <= fw.TFT_H, text
+        # centred to within a character cell, computed from the length rather than hard-coded
+        assert abs((fw.TFT_W - len(text) * 8 * scale) // 2 - x) <= 8, text
+
+
+def test_the_opening_message_does_not_block_acquisition(fw):
+    """It is held by deferring the first page paint, not by sleeping."""
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    body = src[src.index("def main():"):]
+    assert "next_lcd = time.ticks_add(t0, SPLASH_MS)" in body
+    assert "time.sleep_ms(SPLASH_MS)" not in body and "time.sleep(2" not in body
+
+
+# --------------------------------------------------------- distances on screen
+def test_a_distance_on_screen_carries_its_unit(fw):
+    assert fw.dist_text(418, "OK", unit=True) == "4.18 m"
+    assert fw.dist_text(-1, "STALE", unit=True) == "--.-- m"
+
+
+def test_the_big_proximity_figure_has_a_unit(fw):
+    f = {k: t for k, _x, _y, _s, t, _c in fw.page_fields(fw.LCD_PAGES.index("PROXIMITY"), st())}
+    assert f["d_L"] == "1.20 m"
+
+
+def test_a_single_corrupt_frame_cannot_move_the_number_on_screen(fw):
+    """What the researcher saw as weird readings: one bad frame moving the figure by metres."""
+    r = fw.MedianRing()
+    for v in (410, 418, 417, 419, 412):
+        r.push(v)
+    steady = r.value()
+    r.push(999)                                  # one corrupt frame
+    assert abs(r.value() - steady) <= 5, "a median must not follow a single outlier"
+
+
+def test_the_median_is_always_a_real_measurement(fw):
+    r = fw.MedianRing()
+    vals = (410, 418, 417)
+    for v in vals:
+        r.push(v)
+    assert r.value() in vals, "the number shown must be one that was actually measured, never an average"
+
+
+def test_a_sensor_that_stops_reporting_forgets_its_window(fw):
+    r = fw.MedianRing()
+    for v in (410, 418, 417):
+        r.push(v)
+    r.drop()
+    assert r.value() is None, "an old distance must not keep being shown or judged"
+
+
+def test_the_median_window_is_short_enough_not_to_delay_a_warning(fw):
+    """MEDIAN_N frames at the firmware's own output period, in milliseconds."""
+    assert fw.MEDIAN_N * fw.PERIOD_MS <= 300
+
+
+def test_the_raw_reading_is_still_what_goes_on_the_wire(fw):
+    """Calibration must be built from raw data, so $TFL must not carry the filtered value."""
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    emit = src[src.index('print(line("TFL,'):]
+    assert "cm, amp, status" in src[src.index("if time.ticks_diff(now, next_out) >= 0:"):][:600]
+    assert "shown[" not in emit[:200], "the TFL line must send the raw reading, not the median"
+
+
+# --------------------------------------------------------- calibration reaches the Pico
+def test_the_pico_applies_the_same_correction_rule_as_the_app(fw):
+    """Otherwise the LCD and the lamps would show raw centimetres while the app showed corrected ones."""
+    from backend.calibration import correct
+    pts_cm = [(100, 105), (200, 208)]
+    pts_m = {"mode": "piecewise", "points": [[r / 100.0, f / 100.0] for r, f in pts_cm]}
+    for raw_cm in (50, 100, 150, 200, 300, 500):
+        pico = fw.cal_correct(raw_cm, pts_cm)
+        app, _extrapolated = correct(raw_cm / 100.0, pts_m)
+        # whole centimetres on the Pico, so at most 0.5 cm apart - far inside the TF-Luna's +/-6 cm
+        assert abs(pico - app * 100) <= 0.5, (raw_cm, pico, app)
+
+
+def test_no_calibration_means_the_reading_is_untouched(fw):
+    assert fw.cal_correct(418, []) == 418
+    assert fw.cal_correct(418, None) == 418
+
+
+def test_a_correction_is_held_outside_the_calibrated_span_not_extrapolated(fw):
+    pts = [(100, 105), (200, 208)]
+    assert fw.cal_correct(50, pts) == 55, "below the span: the nearest point's offset is held"
+    assert fw.cal_correct(900, pts) == 908, "above the span: the nearest point's offset is held"
+
+
+def test_an_invalid_distance_is_never_corrected_into_a_number(fw):
+    assert fw.cal_correct(-1, [(100, 105)]) == -1
+    assert fw.cal_correct(None, [(100, 105)]) is None
+
+
+def test_a_calibration_command_is_decoded_and_validated(fw):
+    assert fw.parse_command("CAL,1,100,105,200,208") == ("cal", 1, [(100, 105), (200, 208)])
+    assert fw.parse_command("CAL,1") == ("cal", 1, [])
+    assert fw.parse_command("CAL,9,100,105") is None          # no such sensor
+    assert fw.parse_command("CAL,1,100,105,200") is None      # an unpaired number
+    assert fw.parse_command("CAL,1,100,-5") is None           # a negative distance
+    assert fw.parse_command("CAL,1," + ",".join(["10"] * 20)) is None   # beyond CAL_MAX_POINTS
+
+
+def test_a_calibration_line_the_app_builds_is_one_the_firmware_accepts(fw):
+    import backend.rangefinders as rfmod
+    from backend.config import DEFAULTS
+    sent = {}
+
+    class FakeSer:
+        def write(self, b):
+            sent["raw"] = b.decode()
+
+    lk = rfmod.RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "3.0"
+    lk._ser = FakeSer()
+    assert lk.send_calibration(1, [[1.00, 1.05], [2.00, 2.08]]) is True
+    assert fw.parse_command(fw.checksum_body(sent["raw"])) == ("cal", 1, [(100, 105), (200, 208)])
+
+
+def test_clearing_a_calibration_is_a_command_the_firmware_understands(fw):
+    import backend.rangefinders as rfmod
+    from backend.config import DEFAULTS
+    sent = {}
+
+    class FakeSer:
+        def write(self, b):
+            sent["raw"] = b.decode()
+
+    lk = rfmod.RangefinderLink(lambda: dict(DEFAULTS))
+    lk.status.firmware = "3.0"
+    lk._ser = FakeSer()
+    assert lk.send_calibration(2, []) is True
+    assert fw.parse_command(fw.checksum_body(sent["raw"])) == ("cal", 2, [])
+
+
+def test_the_app_decodes_the_picos_calibration_report(fw):
+    from backend.rangefinders import parse_line
+    got = parse_line(fw.line("CAL,1:2|2:0|3:0"))
+    assert got == {"type": "CAL", "points": {1: 2, 2: 0, 3: 0}}
+
+
+def test_one_weak_frame_does_not_empty_the_median_window(fw):
+    """A weak frame is a missing sample, not evidence that the sensor has gone.
+
+    Clearing the window on a single WEAK reading would defeat the median entirely, which is the bug this
+    test exists to stop coming back.
+    """
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    body = src[src.index("for s_ in SENSORS:                # warning levels"):]
+    block = body[:body.index("overall = max")]
+    assert 'elif st in ("STALE", "NODATA", "BADFRAMES")' in block, \
+        "only a genuine loss of data may clear the window"
+    assert "else:\n                rings[sid_].drop()" not in block
+
+
+def test_a_side_keeps_its_reading_while_the_median_still_holds_real_frames(fw):
+    src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
+    assert "valid[sid_] = med is not None" in src, \
+        "validity follows the median window, not the newest single frame"

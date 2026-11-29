@@ -1045,7 +1045,7 @@ export function DisplayCard() {
   return (
     <div className="card">
       <div className="spread">
-        <h3>2.4" display (ILI9341)</h3>
+        <h3>2.4" LCD (ILI9341)</h3>
         <span className={`chip ${d.firmware_ok ? (rep?.ok ? "ok" : "warn") : "bad"}`}>
           {!d.firmware_ok ? "FIRMWARE TOO OLD" : rep?.ok ? `DRAWING · ${rep.page}` : rep ? "GAVE UP" : "NO REPORT"}
         </span>
@@ -1211,21 +1211,6 @@ export function Hardware() {
         <DisplayCard />
         <DiagnosticsCard />
         <IndicatorCard cfg={cfg} patch={patch} />
-        <div className="card">
-          <div className="spread"><h3>TFT SPI display (240 × 320)</h3>
-            <span className="chip"><span className="dot" /> PLANNED / NOT FUNCTIONAL</span></div>
-          <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
-            Implementation: <b>PENDING HARDWARE VERIFICATION</b>. This module has not been detected, initialized
-            or tested, its display controller has not been identified, and no driver exists in the app. Nothing
-            in the software depends on it. The pins below are the intended wiring from the project notes: they are
-            documentation, not evidence of a connection.
-          </p>
-          <div className="kv" style={{ fontSize: 12 }}>
-            {Object.entries(s?.tft.pins ?? {}).map(([k, v]) => <div key={k} style={{ display: "contents" }}><span>{k}</span><span className="mono">{v}</span></div>)}
-            <span>Controller</span><span>not identified</span>
-          </div>
-          {s?.tft.conflict && <div className="note" style={{ marginTop: 10, fontSize: 12 }}><b>Pin conflict to resolve first:</b> {s.tft.conflict}</div>}
-        </div>
         <div className="card">
           <div className="spread"><h3>Performance & Optimization Mode</h3>
             <span className="chip">{s?.optimization.auto ? `Auto → ${s.optimization.effective}` : s?.optimization.effective ?? "—"}</span></div>

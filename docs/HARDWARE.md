@@ -248,7 +248,7 @@ LEFT sensor on GP8/9 still reads is the evidence that creating SPI1 before UART1
 **What is still NOT verified:** that the on-screen distances track the sensors, and the radar page, which had
 no host data because the LiDAR was disconnected and the running app was still the installed 1.2.0 build.
 
-| TFT signal | Pico pin | Notes |
+| LCD signal | Pico pin | Notes |
 |---|---|---|
 | VCC | 3V3(OUT), physical pin 36 | see the supply note below |
 | GND | physical pin 18 | |
@@ -260,6 +260,29 @@ no host data because the LiDAR was disconnected and the running app was still th
 | LED / backlight | GP15, physical pin 20 | HIGH = on. Was the buzzer pin in firmware 2.x |
 | SDO / MISO | not connected | the firmware never reads from the panel |
 | T_CLK, T_CS, T_DIN, T_DO, T_IRQ | not connected | **no touch support, and none is offered** |
+
+### What the Pico shows, and how accurate it is
+
+The Pico shows and judges the **median of the last `MEDIAN_N` (5) valid frames** of each sensor, about 250 ms
+of history at 20 Hz. A median is not a smoothed or predicted value: it is one of the samples, so every number
+on screen was really measured, and one corrupt frame can no longer move a lamp or the figure on the display.
+A single WEAK frame is skipped rather than clearing the window; only a genuine loss of data (STALE, NODATA or
+BADFRAMES) empties it, at which point the display shows `--.-- m` instead of an old distance.
+
+The `$TFL` line still carries the **raw** reading, because a calibration has to be built from raw data.
+
+The app pushes its own correction down to the Pico with `$CAL`, as whole-centimetre (raw, reference) pairs,
+and the Pico applies the same piecewise-linear rule as `backend/calibration.correct`. Without that the screen
+and the lamps would show raw centimetres while the app showed corrected ones, and the two would disagree the
+moment a calibration existed. Rounding to centimetres costs at most 0.5 cm. Outside the calibrated span the
+nearest point's offset is held rather than extrapolated. The Pico reports back how many points it holds, so
+the app can see that a push arrived instead of assuming it.
+
+**Two decimals is resolution, not accuracy.** The sensor sends whole centimetres, so the display can show
+`4.18 m`; Benewake give the TF-Luna as **±6 cm** from 0.2 to 3 m, its specified range starts at 0.2 m, and
+the calibration store currently holds **zero runs**, so no reading in this project has yet been checked
+against a measured reference. A median removes outliers; it cannot remove a systematic offset, and only a
+calibration run can.
 
 ### Two ordering rules that the firmware must keep
 
@@ -311,7 +334,7 @@ The panel takes 3.3 V from the Pico's own regulator output (pin 36), which also 
 here has been measured:** not the panel's current, not the backlight's current, and not the headroom left on
 that regulator with the three TF-Luna sensors and both indicator lamps also drawing. The bench run worked,
 which shows the arrangement can start; it does not show what margin is left. Measure it before relying on the
-display for long periods, and do not assume the whole 3.3 V budget belongs to the TFT.
+display for long periods, and do not assume the whole 3.3 V budget belongs to the LCD.
 
 ### Still to do on the real hardware
 1. Firmware v2 was uploaded to the Pico on 2026-11-27. The USB devices were then unplugged before its output

@@ -108,6 +108,19 @@ RAD_MAX_SECTORS = 180           # a longer $RAD line is rejected rather than tru
 STDIN_MAX = 640                 # $RAD is the longest line the app may send
 RADAR_RINGS_M = (1.0, 2.0, 4.0)
 RADAR_MAX_M = 6.0               # the radar page outer edge
+SPLASH_MS = 2500                # how long the opening message stays before the first page is drawn
+SPLASH_TITLE = "PROJECT BANTAY"
+SPLASH_TAGLINE = "Never Ride Blind"
+# A TF-Luna frame arrives every ~50 ms and the raw value jitters by a few centimetres. The Pico shows and
+# judges the MEDIAN of this many recent valid frames, which removes single bad frames without inventing a
+# value: every number in the window is a real measurement. 5 frames is about 250 ms of history.
+# The $TFL line still carries the RAW reading, because calibration must be done on raw data.
+MEDIAN_N = 5
+# Calibration the app pushes down with $CAL, as (raw_cm, reference_cm) pairs. Without it the Pico would show
+# and judge RAW centimetres while the app showed corrected ones, and the two would disagree the moment a
+# calibration existed. Empty means no correction, which is the honest default: there is nothing to apply
+# until the researcher has measured against a reference.
+CAL_MAX_POINTS = 6
 
 # id, name, position, interface, pins  (positions: L left, R right, B rear/back)
 # The id is bound to the peripheral, not to the side: id 1 is always UART0, id 2 always UART1, id 3 always I2C0.
@@ -326,11 +339,15 @@ STATUS_SHORT = {"OK": "", "WEAK": "WEAK SIGNAL", "STALE": "STALE", "NODATA": "NO
                 "BADFRAMES": "BAD FRAMES"}
 
 
-def dist_text(cm, status):
-    """A distance is printed only when the sensor actually reported one. Never a stale or weak value."""
+def dist_text(cm, status, unit=False):
+    """A distance is printed only when the sensor actually reported one. Never a stale or weak value.
+
+    Two decimals is what the sensor reports (it sends whole centimetres). It is NOT the accuracy: Benewake
+    give the TF-Luna as plus or minus 6 cm from 0.2 to 3 m, so the last digit is resolution, not precision.
+    """
     if status != "OK" or cm is None or cm < 0:
-        return "--.--"
-    return "%.2f" % (cm / 100.0)
+        return "--.-- m" if unit else "--.--"
+    return ("%.2f m" if unit else "%.2f") % (cm / 100.0)
 
 
 def age_text(age_ms):
@@ -340,6 +357,61 @@ def age_text(age_ms):
     if age_ms < 1000:
         return "%dms" % age_ms
     return "%.1fs" % (age_ms / 1000.0)
+
+
+def cal_correct(cm, points):
+    """Apply a piecewise-linear calibration to one distance in cm. Same rule as backend/calibration.correct.
+
+    `points` is a sorted list of (raw_cm, reference_cm). Between two points the correction is interpolated;
+    outside the calibrated span the nearest point's offset is held, because extrapolating a correction the
+    researcher never measured would be inventing accuracy. No points means the value is returned unchanged.
+    """
+    if cm is None or cm < 0 or not points:
+        return cm
+    if len(points) == 1:
+        return cm + (points[0][1] - points[0][0])
+    if cm <= points[0][0]:
+        return cm + (points[0][1] - points[0][0])
+    if cm >= points[-1][0]:
+        return cm + (points[-1][1] - points[-1][0])
+    for i in range(len(points) - 1):
+        r0, f0 = points[i]
+        r1, f1 = points[i + 1]
+        if r0 <= cm <= r1:
+            if r1 == r0:
+                return f0
+            return int(round(f0 + (cm - r0) * (f1 - f0) / float(r1 - r0)))
+    return cm
+
+
+class MedianRing:
+    """Median of the last N valid readings of one sensor, for the display and the lamp levels.
+
+    A median is not a smoothed or predicted value: it is one of the samples, so the number on screen was
+    actually measured. It is the standard answer to a single corrupt frame, and it is why the figure on the
+    display stops flickering by several centimetres between refreshes.
+    """
+
+    def __init__(self, n=MEDIAN_N):
+        self.n = n
+        self.vals = []
+
+    def push(self, cm):
+        """Add one valid reading. A reading that is not valid clears nothing: see `drop`."""
+        self.vals.append(cm)
+        if len(self.vals) > self.n:
+            self.vals.pop(0)
+
+    def drop(self):
+        """The sensor stopped reporting: forget the window rather than keep showing an old distance."""
+        self.vals = []
+
+    def value(self):
+        """The median, or None while nothing valid has arrived."""
+        if not self.vals:
+            return None
+        v = sorted(self.vals)
+        return v[len(v) // 2]
 
 
 def short_count(n):
@@ -404,7 +476,7 @@ def page_fields(page, st):
             cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
             level = min(max(lv.get(pos, 0), 0), 3)
             col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
-            out.append(("m_" + pos, 8, y, 2, "%s %sm" % (pos, dist_text(cm, status)), col))
+            out.append(("m_" + pos, 8, y, 2, "%s %s" % (pos, dist_text(cm, status, unit=True)), col))
             out.append(("w_" + pos, 136, y, 2, LEVEL_SHORT[level] if status == "OK" else "----", col))
             y += 26
     elif name == "RADAR":
@@ -422,7 +494,7 @@ def page_fields(page, st):
             level = min(max(lv.get(pos, 0), 0), 3)
             col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
             out.append(("n_" + pos, 8, y, 2, SIDE_NAME[pos], C_WHITE))
-            out.append(("d_" + pos, 8, y + 22, 3, dist_text(cm, status), col))
+            out.append(("d_" + pos, 8, y + 22, 3, dist_text(cm, status, unit=True), col))
             out.append(("s_" + pos, 8, y + 52, 2,
                         LEVEL_WORD[level] if status == "OK" else STATUS_SHORT.get(status, status), col))
             y += 84
@@ -449,6 +521,21 @@ def page_fields(page, st):
                     % (DANGER_CM, WARNING_CM, CAUTION_CM), C_GREY))
         out.append(("thr2", 8, 304, 1, "its own, not the app levels", C_GREY))
     return out
+
+
+def splash_lines():
+    """The opening message, as (text, y, scale) rows centred on a 240 px panel.
+
+    Centring is computed from the text length rather than hard-coded, so changing the wording cannot push
+    it off the edge; a test checks every row still fits.
+    """
+    # At scale 2 the 8x8 font fits 15 characters across 240 px. SPLASH_TAGLINE is 16, so it takes scale 1;
+    # shorten it to 15 characters or fewer if it should be large.
+    rows = []
+    for text, y, scale in ((SPLASH_TITLE, 118, 2), (SPLASH_TAGLINE, 150, 1), ("v" + FW_VERSION, 190, 1)):
+        x = max(0, (TFT_W - len(text) * 8 * scale) // 2)
+        rows.append((text, x, y, scale))
+    return rows
 
 
 def radar_points(step_deg, dms, cx, cy, px_per_m, max_m=RADAR_MAX_M):
@@ -497,6 +584,21 @@ def parse_command(body):
         if lidar not in (0, 1, 2) or objects < 0:
             return None
         return ("state", {"lidar": lidar, "objects": objects, "risk": f[3][:10], "source": f[4][:10]})
+    if k == "CAL" and len(f) >= 2:
+        # $CAL,<id>                       clear this sensor's correction
+        # $CAL,<id>,<raw>,<ref>,...       up to CAL_MAX_POINTS pairs, in whole centimetres
+        try:
+            sid = int(f[1])
+            nums = [int(x) for x in f[2:]]
+        except ValueError:
+            return None
+        if sid not in POS_ID.values() or len(nums) % 2 or len(nums) > 2 * CAL_MAX_POINTS:
+            return None
+        pts = sorted(zip(nums[0::2], nums[1::2]))
+        for raw, ref in pts:
+            if raw < 0 or ref < 0:
+                return None
+        return ("cal", sid, pts)
     if k == "RAD" and len(f) >= 3:
         try:
             step10 = int(f[1])
@@ -669,8 +771,8 @@ def main():
     try:
         tft = Tft()
         tft.init()
-        tft.text("BANTAY " + FW_VERSION, 8, 6, C_WHITE, C_BLACK, 2)
-        tft.text("starting", 8, 28, C_GREY, C_BLACK, 2)
+        for stext, sx, sy, sscale in splash_lines():
+            tft.text(stext, sx, sy, C_WHITE if sscale > 1 else C_GREY, C_BLACK, sscale)
     except Exception as e:
         print(line("ERR,tft,0,%s" % str(e).replace(",", ";")))
         tft = None
@@ -683,6 +785,10 @@ def main():
         except Exception as e:           # one bad interface must not stop the other sensors
             print(line("ERR,init,%d,%s" % (sid, str(e).replace(",", ";"))))
     parsers = {s[0]: TFLunaParser() for s in SENSORS}
+    # Median of the last MEDIAN_N valid frames per sensor. The Pico shows and judges this; the $TFL line
+    # still carries the RAW reading, because a calibration must be built from raw data.
+    rings = {s[0]: MedianRing() for s in SENSORS}
+    cal = {s[0]: [] for s in SENSORS}      # (raw_cm, reference_cm) pairs the app pushed with $CAL
 
     leds = {"L": Pin(18, Pin.OUT), "R": Pin(19, Pin.OUT), "S": Pin(20, Pin.OUT)}
     # There is no buzzer any more. GP15 was a PWM piezo pin in firmware 2.x; the researcher confirmed on
@@ -709,12 +815,17 @@ def main():
         print(line("ERR,stdin,0,%s" % str(e).replace(",", ";")))
     levels = {1: 0, 2: 0, 3: 0}
     valid = {1: False, 2: False, 3: False}
+    shown = {1: -1, 2: -1, 3: -1}      # the median distance the lamps and the display use
+    med_status = {1: "NODATA", 2: "NODATA", 3: "NODATA"}
     seq = 0
     t0 = time.ticks_ms()
     next_out, next_diag, next_boot, next_i2c = t0, t0, time.ticks_add(t0, BOOT_MS), t0
     # display state. `drawn` is the dirty-region cache: a field is only redrawn when its text or colour
     # changed, so a full repaint happens on a page change and never on a routine refresh.
-    next_lcd, next_rotate = t0, time.ticks_add(t0, LCD_ROTATE_MS)
+    # The opening message stays up for SPLASH_MS. Nothing blocks: the first page paint is simply deferred,
+    # so the sensors, the lamps and the serial stream all run normally underneath it.
+    next_lcd = time.ticks_add(t0, SPLASH_MS)
+    next_rotate = time.ticks_add(t0, SPLASH_MS + LCD_ROTATE_MS)
     page, auto_index, forced_page = 0, 0, None
     drawn, widest, static_page, last_pts = {}, {}, None, []
     host, host_ms, radar, radar_ms = None, None, None, None
@@ -763,9 +874,23 @@ def main():
             except Exception:
                 pass
         for s_ in SENSORS:                # warning levels from the Pico's own sensors
-            cm, _amp, st = parsers[s_[0]].reading(now, time.ticks_diff)
-            levels[s_[0]] = level_for(cm, st)
-            valid[s_[0]] = st == "OK" and cm >= 0
+            sid_ = s_[0]
+            cm, _amp, st = parsers[sid_].reading(now, time.ticks_diff)
+            if st == "OK" and cm >= 0:
+                rings[sid_].push(cm)
+            elif st in ("STALE", "NODATA", "BADFRAMES"):
+                # Nothing recent at all: forget the window rather than keep judging an old distance.
+                rings[sid_].drop()
+            # A single WEAK frame is simply not pushed. Clearing the window on one weak frame would defeat
+            # the whole point of a median, which is to survive exactly that.
+            med = rings[sid_].value()
+            # median of real frames first, then the researcher's measured correction
+            shown[sid_] = cal_correct(med, cal[sid_]) if med is not None else -1
+            # While the median holds real recent frames, this side HAS a measurement, whatever the newest
+            # single frame did. The ring is emptied above as soon as that stops being true.
+            med_status[sid_] = "OK" if med is not None else st
+            levels[sid_] = level_for(shown[sid_], med_status[sid_])
+            valid[sid_] = med is not None
         overall = max(levels.values())
         leds["L"].value(led_on(levels[POS_ID["L"]], now))     # by side, not by peripheral id
         leds["R"].value(led_on(levels[POS_ID["R"]], now))
@@ -793,6 +918,11 @@ def main():
                             host, host_ms = cmd[1], now
                         elif cmd[0] == "radar":
                             radar, radar_ms = (cmd[1], cmd[2]), now
+                        elif cmd[0] == "cal":
+                            # the app owns the calibration; the Pico only applies what it is given, so the
+                            # screen and the lamps agree with the app instead of showing raw centimetres
+                            cal[cmd[1]] = cmd[2]
+                            rings[cmd[1]].drop()
                 elif len(stdin_buf) < STDIN_MAX:
                     stdin_buf += ch
                 else:
@@ -825,7 +955,9 @@ def main():
             rd, fr = {}, {}
             for s_ in SENSORS:
                 prs = parsers[s_[0]]
-                rd[s_[2]] = prs.reading(now, time.ticks_diff)
+                _cm, amp_, _st_ = prs.reading(now, time.ticks_diff)
+                # show the same median the lamps are judging, so the screen and the lamp can never disagree
+                rd[s_[2]] = (shown[s_[0]], amp_, med_status[s_[0]])
                 fr[s_[2]] = (prs.frames_ok, prs.frames_bad)
             lcd_state = {
                 "fw": FW_VERSION, "readings": rd, "frames": fr, "overall": overall,
@@ -877,6 +1009,8 @@ def main():
                                                plan["right"][0], 1 if chans.get("right_" + plan["right"][0].lower()) else 0,
                                                1 if OUTPUTS_ENABLED else 0)))
             # display state, so the app can show whether the panel is actually being drawn
+            print(line("CAL,%s" % "|".join(
+                "%d:%d" % (s[0], len(cal[s[0]])) for s in SENSORS)))
             print(line("LCD,%s,%d,%d,%d,%s" % (
                 LCD_PAGES[page] if tft is not None else "NONE",
                 1 if (tft is not None and tft.ok) else 0,

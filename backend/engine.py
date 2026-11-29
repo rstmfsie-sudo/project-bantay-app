@@ -27,6 +27,7 @@ from .optimize import Optimizer
 from .db import DB
 from .pointnet import PointNetClassifier
 from .rangefinders import SENSORS, RangefinderLink
+from . import rangefinders
 from . import twin
 from .twin import SimulationThread
 from . import vehicle
@@ -82,6 +83,7 @@ class Engine:
         self.rf = RangefinderLink(self.cfg.get)
         # display feed bookkeeping: when each kind of line was last written to the Pico
         self._lcd_state_t, self._lcd_radar_t, self._lcd_page_sent = 0.0, 0.0, None
+        self._cal_pushed = None            # the correction fingerprint last sent to the Pico
         self.alerts = AlertState()
         self.alert = {"L": 0, "R": 0, "S": 0, "reasons": [], "monitor": None,
                       "level": 0, "label": "SAFE", "sides": {}, "audio": {"play_seq": 0}}
@@ -255,6 +257,20 @@ class Engine:
         """
         if not cfg["lcd_enabled"] or self.rf.firmware_tuple() < (3, 0):
             return
+        # Keep the Pico's own correction in step with the app's. Without this the Pico would show and
+        # judge RAW centimetres on its display and lamps while the app showed corrected ones, and the two
+        # would disagree the moment a calibration existed. Pushed only when it changes, so a normal cycle
+        # costs nothing, and pushed first, because a wrong distance on the screen matters more than a late
+        # radar frame.
+        fingerprint = {}
+        for pos, sid in rangefinders.POS_TO_ID.items():
+            corr = self.rf.corrections.get(pos) or {}
+            pts = corr.get("points") if corr.get("mode") in ("offset", "piecewise") else None
+            fingerprint[sid] = tuple(tuple(pt) for pt in (pts or []))
+        if fingerprint != self._cal_pushed:
+            if all(self.rf.send_calibration(sid, [list(pt) for pt in pts])
+                   for sid, pts in fingerprint.items()):
+                self._cal_pushed = fingerprint
         want_page = int(cfg["lcd_page"])
         if want_page != self._lcd_page_sent:
             if self.rf.send_command("PAGE,%d" % want_page, min_fw=(3, 0), kind="page", quiet=True):
@@ -285,6 +301,7 @@ class Engine:
         return {
             "implemented": True,
             "controller": "ILI9341",
+            "name": "2.4 inch LCD",
             "size": "240x320, 2.4 inch, portrait",
             "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0x08 (portrait, BGR)" % 40.0,
             "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",

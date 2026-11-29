@@ -87,10 +87,19 @@ as an id/position mismatch, leaving the left and right sensors dead.
 
 All three sensors reach the app over the Pico's **single** USB serial link; they have no USB connections of
 their own. The app finds the Pico by USB VID, shows each sensor's own status and freshness, and draws the three
-beams on the live scan. Firmware v2 was uploaded on 2026-11-27 but **its live output has not been observed yet**.
+beams on the live scan. Firmware 3.0 was running on the Pico on 2026-11-29 with all three sensors reporting.
 
-A **TFT SPI 240 × 320 display** is a planned component only: not connected, not detected, no driver. See
-`docs/HARDWARE.md`.
+A **2.4-inch ILI9341 LCD, 240 × 320**, is driven by the Pico over SPI1 and shows four pages: an overview, a
+2-D radar, a proximity monitor and a system status page. It opened with its own message and rotated through
+its pages on the bench on 2026-11-29. The touch pins are not connected, so there are no touch controls.
+
+The Pico shows and judges the **median of the last 5 valid frames** per sensor, so one corrupt frame cannot
+move a lamp or the figure on screen; every number displayed was really measured, and the raw reading is what
+goes to the app, because a calibration must be built from raw data. The app pushes its calibration down to
+the Pico so the screen and the lamps cannot disagree with it.
+
+The radar page draws what the **app** sends it: the YDLIDAR is connected to the PC, not to the Pico. Without
+a fresh frame the page says NO HOST DATA and draws nothing. See `docs/HARDWARE.md`.
 
 ## Digital twin
 
@@ -151,7 +160,13 @@ serial thread (ydlidar.py) ─► bounded queue ─► processing thread ─► 
 - The alert thresholds and the time-to-collision figures are configurable research values, not certified
   vehicle-safety limits.
 - CPU and memory figures need `psutil`. Without it they are shown as "not measured" rather than estimated.
-- The TFT SPI display is not implemented.
+- The LCD is implemented and opened correctly on the bench, but what was checked is narrow: the panel lit
+  with upright text and correct colours, the pages rotated, and the sensors and lamps kept working while it
+  drew. **Not** checked: that the on-screen distances track the sensors, and the radar page with live data.
+  The panel's current and the headroom on the Pico's 3.3 V regulator are **unmeasured**.
+- Two decimals on screen is the sensor's resolution, not its accuracy. Benewake give the TF-Luna as
+  **±6 cm** from 0.2 to 3 m, and no reading has yet been checked against a measured reference: the
+  calibration store holds zero runs.
 - **Closing speed is a radial range rate.** A TF-Luna measures distance along one beam; it cannot tell a
   vehicle driving straight at it from one crossing the beam at an angle, and it never identifies an object, so
   it reports only stationary / approaching / receding / uncertain. Passing, parallel and crossing come from a

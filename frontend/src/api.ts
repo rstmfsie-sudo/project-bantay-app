@@ -41,8 +41,9 @@ export type Status = {
   traffic_mode: boolean;
   indicators: IndicatorState;
   motion_model: MotionModel;
-  tft: { status: string; implementation: string; controller: string; verified: boolean;
-    pins: Record<string, string>; conflict: string };
+  /** The LCD, as /api/status repeats it. The Hardware tab reads /api/display instead, through
+   *  DisplayState, so nothing in the interface depends on this copy. */
+  tft?: Partial<DisplayState> & { status: string; implementation: string };
   source: string; recording: boolean;
   dataset: Record<string, { samples: number; objects: number }>;
   closing_in: number | null;

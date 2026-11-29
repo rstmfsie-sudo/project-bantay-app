@@ -223,6 +223,44 @@ target, including the opposite sign when the newcomer is receding.
 - The audio test button the brief asks for already existed in `useAlertSound`; the Live view now also shows
   the interval actually in use and why it differs from the configured one.
 
+### LCD polish, measurement filtering, and the cleanup the researcher asked for (2026-11-29)
+
+**An opening message.** The panel now opens with *PROJECT BANTAY / Never Ride Blind / v3.0*, centred by
+computation rather than hard-coded coordinates, and held for 2.5 s by **deferring the first page paint**
+rather than sleeping - the sensors, lamps and serial stream run normally underneath it. At scale 2 the 8x8
+font fits 15 characters across 240 px and the tagline is 16, so the tagline takes scale 1; shortening it to
+15 characters would make it large.
+
+**The weird readings, diagnosed and fixed.** The Pico was displaying the single newest frame, and raw TF-Luna
+output jitters by centimetres, so the figure flickered and one corrupt frame could move it by metres. It now
+shows and judges the **median of the last 5 valid frames**, about 250 ms at 20 Hz. A median is one of the
+samples, so every number on screen was really measured; nothing is smoothed, averaged or predicted. The lamps
+use the same median, so the screen and the lamps cannot disagree. A single WEAK frame is skipped rather than
+clearing the window - only a real loss of data (STALE, NODATA, BADFRAMES) empties it, and then the display
+shows "--.-- m" rather than an old distance.
+
+**A bug caught before it bit: calibration never reached the Pico.** Corrections lived only in the app, so the
+first calibration run would have left the LCD and lamps showing raw centimetres while the app showed
+corrected ones. The app now pushes its correction down with `$CAL` as whole-centimetre (raw, reference)
+pairs, the Pico applies the same piecewise-linear rule as `backend/calibration.correct` - tested equal to
+within 0.5 cm, far inside the sensor's tolerance - holds the nearest offset outside the calibrated span
+instead of extrapolating, and reports back how many points it holds so a push can be seen to have arrived.
+
+**Units on every distance.** "4.18 m" on the large proximity figure and on the overview, "--.-- m" where
+there is no reading.
+
+**What accuracy this does and does not buy.** Two decimals is the sensor's resolution, not its precision:
+Benewake give the TF-Luna as plus or minus 6 cm from 0.2 to 3 m. A median removes outliers; it cannot remove
+a systematic offset, and only a calibration run can. The calibration store still holds **zero runs**, so no
+reading in this project has been checked against a measured reference.
+
+**Cleanup.** The Hardware tab held a duplicate display card with hardcoded text still reading *PLANNED / NOT
+FUNCTIONAL* and *controller not identified*, which ignored the real status; it is gone, and the card that
+remains is called the LCD. README.md still described the display as a planned component with no driver, and
+now describes what it does along with its limits. The one bug introduced during this work - a single WEAK
+frame wiping the whole median window, which defeated the filter - was found and fixed with two regression
+tests.
+
 ### Still to do in 1.3.0
 
 Stages D to G of `docs/AUDIT_1.3.0.md`: browser and mobile access with authentication, the three

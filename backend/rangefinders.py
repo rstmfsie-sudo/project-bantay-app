@@ -110,6 +110,18 @@ def parse_line(line: str) -> dict | None:
             # so this is what it WOULD drive, never evidence that a lamp lit up.
             return {"type": "IND", "left": f[1], "left_on": f[2] == "1", "right": f[3],
                     "right_on": f[4] == "1", "enabled": f[5] == "1"}
+        if f[0] == "CAL" and len(f) == 2:
+            # the Pico reporting how many calibration points it is applying per sensor, so the app can see
+            # that a pushed correction actually arrived
+            out = {}
+            for part in f[1].split("|"):
+                if ":" in part:
+                    a, b = part.split(":", 1)
+                    try:
+                        out[int(a)] = int(b)
+                    except ValueError:
+                        return None
+            return {"type": "CAL", "points": out}
         if f[0] == "LCD" and len(f) == 6:
             # The firmware's own report on the display. `ok` 0 means it gave up drawing; measurement is
             # unaffected either way. This is what the Pico says, not proof that anything is visible.
@@ -204,6 +216,9 @@ class LinkStatus:
     connects: int = 0
     lamps: dict | None = None          # last $IND line: the Pico's lamp intent, not proof a lamp is lit
     display: dict | None = None        # last $LCD line: what the firmware says about the ILI9341 panel
+    # {sensor id: number of calibration points the Pico is applying}, from its own $CAL report. Proof the
+    # push arrived, rather than an assumption that it did.
+    calibration_applied: dict = field(default_factory=dict)
     sent: dict = field(default_factory=dict)   # {kind: (count, last_t)} of what the app wrote to the Pico
 
 
@@ -307,6 +322,21 @@ class RangefinderLink(threading.Thread):
         return self.send_command("ST,%d,%d,%s,%s" % (int(lidar), max(0, int(objects)), risk, source),
                                  min_fw=(3, 0), kind="state", quiet=True)
 
+    def send_calibration(self, sid: int, points_cm) -> bool:
+        """Push one sensor's calibration to the Pico as whole-centimetre (raw, reference) pairs.
+
+        Without this the Pico would show and judge RAW centimetres on its display and lamps while the app
+        showed corrected ones, so the two would disagree the moment a calibration existed. The app remains
+        the owner of the correction; the Pico only applies what it is given, and reports back how many
+        points it holds. Rounding to centimetres costs at most 0.5 cm, far inside the TF-Luna's +/-6 cm.
+        """
+        pts = []
+        for raw_m, ref_m in (points_cm or [])[:6]:
+            pts.append(int(round(float(raw_m) * 100)))
+            pts.append(int(round(float(ref_m) * 100)))
+        body = "CAL,%d%s" % (int(sid), ("," + ",".join(str(v) for v in pts)) if pts else "")
+        return self.send_command(body, min_fw=(3, 0), kind="cal", quiet=True)
+
     def send_radar(self, step_deg: float, decimetres) -> bool:
         """Send one radar frame: nearest range per angular sector, in decimetres, 0 meaning no return.
 
@@ -381,6 +411,8 @@ class RangefinderLink(threading.Thread):
             elif msg["type"] == "DIAG":
                 s = self.sensors[msg["id"]]
                 s.frames_ok, s.frames_bad, s.bytes = msg["frames_ok"], msg["frames_bad"], msg["bytes"]
+            elif msg["type"] == "CAL":
+                st.calibration_applied = dict(msg["points"])
             elif msg["type"] == "LCD":
                 st.display = {k: msg[k] for k in ("page", "ok", "frames", "errors", "error")}
                 st.display["t"] = now
