@@ -26,6 +26,7 @@ Pop-Location
 .\.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean `
   --name "bantay-server" --icon bantay.ico `
   --add-data "frontend/dist;frontend/dist" `
+  --add-data "docs/manual;docs/manual" `
   --add-data "dataset;dataset" `
   --exclude-module pytest --exclude-module tests --exclude-module webview `
   --distpath app --workpath build `

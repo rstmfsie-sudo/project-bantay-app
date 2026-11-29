@@ -356,10 +356,51 @@ checked. No new model was trained, because there is still nothing real to train 
 
 - 49 scenario tests, 7 new API tests for the simulation and the inspection.
 
+### Stage F - the offline manual (Phase 16)
+
+**20 pages, about 12,000 words, in `docs/manual/`**, covering every topic the brief lists. Several of the
+suggested files are consolidated where splitting them would have produced stubs: pin configuration, power
+and safety and connecting the sensors all live in `hardware-setup.md`, and the security guide lives with
+browser and mobile access, because that is where the reader will be when the question arises.
+
+**Readable three ways**, and none of them needs the internet:
+
+- **Help / User Manual** in the app, with a page list, full-text search across every page with match counts
+  and snippets, and working internal links.
+- As Markdown in `docs/manual/`, which is the way in when the reason you need the manual is that you cannot
+  sign in.
+- `GET /api/manual` returns the whole thing in one response - about 70 kB - which is what lets the search
+  work with no round trip per page.
+
+The renderer in the interface is about 90 lines and handles exactly what the manual uses: headings, tables,
+lists, fenced code, links, bold and rules. A Markdown dependency would have been tens of kilobytes to support
+syntax the manual never contains, and the text is escaped before any of it, so a page cannot inject markup.
+
+Reading order follows the index's own contents table rather than the alphabet.
+
+**The manual is tested against the code, which is the part that matters.** 48 tests assert that every
+internal link resolves, that every page the index lists exists and every page is reachable from it, that no
+page is a stub, that no page needs the internet, and that every topic the brief names has a home. Then the
+honesty assertions, because a manual is the document a reader quotes:
+
+- it says the lamp current has **never been measured** and states the ~12 mA per-pin limit,
+- it says there are **no human labels** and that no model's score is a real-world figure,
+- it says the distances are **uncalibrated**, with zero runs, and states the sensor's own ±6 cm,
+- it says **no road testing has been performed**,
+- it calls the system a **research prototype and not a certified safety device**, on the index as well as in
+  the limitations,
+- it says the LiDAR is **2-D and single-plane**, that closing speed is a **range rate**, that the vehicle's
+  own movement is **unknown**, that **a working login form is not security**, that **no data is not a clear
+  road**, and that **simulation is not validation**,
+- the LCD page separates what was verified on the bench from what was not,
+- and the version history covers 1.0 to 1.3.0 with no release that does not exist.
+
+The manual is bundled into the packaged server, so an installed copy carries its own documentation.
+
 ### Still to do in 1.3.0
 
-Stages F and G of `docs/AUDIT_1.3.0.md`: the offline manual, then the benchmarks, the full test
-matrix, the release acceptance checklist and the release itself.
+Stage G of `docs/AUDIT_1.3.0.md`: the benchmarks, the full test matrix, the release acceptance
+checklist, the final report, and the release itself.
 
 Firmware 3.0 must be uploaded to the Pico with Thonny before any of the display work can be seen, and the
 researcher performs that upload. `firmware/pico_backup/` keeps 2.2 and 2.1.

@@ -690,6 +690,36 @@ class SimControl(BaseModel):
     speed: float | None = None
 
 
+MANUAL = ROOT / "docs" / "manual"
+
+
+@app.get("/api/manual")
+def manual():
+    """The whole offline manual in one response.
+
+    All of it at once, deliberately: it is about 80 kB of Markdown, and sending it in one piece means the
+    interface can search it without a round trip per page and keeps working with no network at all. The
+    files are also readable on disk, which matters when the reason you need the manual is that you cannot
+    sign in.
+    """
+    pages = []
+    for f in sorted(MANUAL.glob("*.md")) if MANUAL.is_dir() else []:
+        text = f.read_text(encoding="utf-8")
+        first = next((ln for ln in text.splitlines() if ln.startswith("# ")), None)
+        pages.append({"name": f.name, "title": (first[2:].strip() if first else f.stem), "text": text})
+    # index.md first, then the rest in the order its own contents table lists them, so the reading order is
+    # the one the manual itself sets rather than alphabetical.
+    order = {}
+    idx = next((p for p in pages if p["name"] == "index.md"), None)
+    if idx:
+        import re
+        for i, m in enumerate(re.finditer(r"\(([a-z0-9-]+\.md)\)", idx["text"])):
+            order.setdefault(m.group(1), i + 1)
+    pages.sort(key=lambda p: (0 if p["name"] == "index.md" else order.get(p["name"], 10_000), p["name"]))
+    return {"pages": pages, "count": len(pages), "path": str(MANUAL),
+            "note": "Offline: nothing on these pages needs the internet."}
+
+
 @app.get("/api/dataset/inspection")
 def dataset_inspection():
     """Phase 10A, answered from the live database: what is actually in the store, and what it supports."""

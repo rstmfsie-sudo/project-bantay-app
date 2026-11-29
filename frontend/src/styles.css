@@ -425,3 +425,25 @@ input[type=text], input[type=number], select { border-radius: 12px; background: 
   .card { padding: 12px; }
   h3 { font-size: 15px; }
 }
+
+/* ---------------------------------------------------------------- the offline manual
+   Plain prose, so it gets real line length and spacing rather than the dashboard's density. */
+.manual { line-height: 1.65; max-width: 78ch; }
+.manual h1 { font-size: 22px; margin: 0 0 14px; }
+.manual h2 { font-size: 17px; margin: 26px 0 8px; }
+.manual h3 { font-size: 14.5px; margin: 20px 0 6px; }
+.manual h4 { font-size: 13px; margin: 16px 0 4px; text-transform: uppercase; letter-spacing: .4px; color: var(--faint); }
+.manual p, .manual li { font-size: 13.5px; }
+.manual ul, .manual ol { padding-left: 22px; margin: 8px 0; }
+.manual li { margin: 3px 0; }
+.manual code { font: 12.5px var(--mono); background: color-mix(in srgb, var(--surface) 70%, transparent); padding: 1px 4px; border-radius: 4px; }
+.manual pre { background: color-mix(in srgb, var(--surface) 70%, transparent); padding: 10px 12px; border-radius: 8px; overflow-x: auto; }
+.manual pre code { background: none; padding: 0; font-size: 12px; line-height: 1.5; }
+.manual table.t { margin: 10px 0; font-size: 12.5px; }
+.manual table.t th, .manual table.t td { padding: 5px 9px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.manual hr { border: 0; border-top: 1px solid var(--line); margin: 22px 0; }
+.manual a { color: var(--accent, #E58A52); text-decoration: none; border-bottom: 1px dotted currentColor; cursor: pointer; }
+@media (max-width: 820px) {
+  .manual { max-width: none; }
+  .grid[style*="240px"] { grid-template-columns: 1fr !important; }
+}

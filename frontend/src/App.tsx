@@ -5,6 +5,7 @@ import { useAlertSound } from "./alerts";
 import LiveScan from "./views/LiveScan";
 import VehicleView from "./views/VehicleView";
 import Calibration from "./views/Calibration";
+import Manual from "./views/Manual";
 import SignIn from "./SignIn";
 
 const I = (d: string) => (
@@ -28,6 +29,7 @@ const NAV = [
   { group: "System", items: [
     { id: "hardware", label: "Hardware", icon: I("M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3M6 6h12v12H6z") },
     { id: "calibration", label: "Calibration", icon: I("M3 12h4l2-7 3 14 2.5-7H21M3 20h18") },
+    { id: "manual", label: "Help / User Manual", icon: I("M12 7v10M9 7h6M4 4h16v16H4zM8 11h8M8 14h5") },
     { id: "settings", label: "Settings", icon: I("M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.8-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 10 3V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.8 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.6 1z") },
   ]},
 ];
@@ -177,7 +179,7 @@ export default function App() {
   const page = ALL.find((n) => n.id === view) ?? ALL[0];
   const V = { overview: Overview, vehicle: VehicleView, live: LiveScan, detection: Detection, tracking: Tracking, analytics: Analytics,
     history: History, dataset: DatasetManager, twin: DigitalTwin, ml: MachineLearning, hardware: Hardware,
-    calibration: Calibration, settings: Settings }[page.id]!;
+    calibration: Calibration, manual: Manual, settings: Settings }[page.id]!;
 
   // Nothing of the application is rendered until there is a session, and nothing but the password change
   // while the starting password is still in place. The WebSocket is not opened either: the server would
