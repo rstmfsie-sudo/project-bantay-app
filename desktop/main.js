@@ -5,6 +5,12 @@ const http = require("http");
 const path = require("path");
 
 const URL = "http://127.0.0.1:8765";
+// How long to wait for the bundled server before giving up. The old code waited 600 x 100 ms = 60 s, which
+// is not enough here: bantay-server.exe is a PyInstaller bundle containing torch and the install sits in a
+// synced OneDrive folder, so a COLD start has to page in hundreds of megabytes. A measured cold start on the
+// researcher's unit took 38 s, close enough to 60 s that a slower one silently lost its window.
+const START_TIMEOUT_MS = 300000;
+const POLL_MS = 250;
 const SERVER = app.isPackaged
   ? path.join(process.resourcesPath, "bantay-server", "bantay-server.exe")
   : path.join(__dirname, "..", "app", "bantay-server", "bantay-server.exe");
@@ -27,11 +33,23 @@ async function start() {
     server.on("exit", () => app.quit());
     server.on("error", (e) => { dialog.showErrorBox("PROJECT B.A.N.T.A.Y.", "Could not start the server:\n" + e.message); app.quit(); });
     let ok = false;
-    for (let i = 0; i < 600 && !ok && server.exitCode === null; i++) {   // first start can take ~30 s
+    const deadline = Date.now() + START_TIMEOUT_MS;
+    while (!ok && Date.now() < deadline && server.exitCode === null) {
       ok = await up();
-      if (!ok) await new Promise((r) => setTimeout(r, 100));
+      if (!ok) await new Promise((r) => setTimeout(r, POLL_MS));
     }
-    if (!ok) return;
+    // A bare `return` here is what made the app "not open": the process stayed alive with no window, no
+    // dialog and nothing in any log, and relaunching only hit the single-instance lock. Always say why and
+    // quit, so the failure is visible instead of a zombie process.
+    if (!ok) {
+      dialog.showErrorBox("PROJECT B.A.N.T.A.Y.", server.exitCode === null
+        ? "The server did not answer on " + URL + " within " + Math.round(START_TIMEOUT_MS / 1000) +
+          " seconds, so the app cannot open. If this keeps happening, close any other copy of the " +
+          "app and any bantay-server.exe still running, then try again."
+        : "The server stopped while starting (exit code " + server.exitCode + "), so the app cannot open.");
+      app.quit();
+      return;
+    }
   }
   win = new BrowserWindow({
     width: 1440, height: 900, minWidth: 960, minHeight: 640, frame: false, backgroundColor: "#1A1917",
