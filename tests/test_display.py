@@ -1,12 +1,20 @@
 """The ILI9341 display: firmware page logic, radar geometry, host commands, and the app side of the feed.
 
 SOFTWARE TESTS. No display is attached and no SPI byte is written: `main()` is never run, only the pure
-functions beside it. The pins, the 40 MHz speed, MADCTL 0x08 and the init sequence are checked against
+functions beside it. The pins, the 40 MHz speed and the init sequence are checked against
 `firmware/bench/bantay_tft_lamp_test.py`, the bench script the researcher ran successfully, so that an
 integration can be shown not to have drifted from the hardware that actually worked.
 
-**NO PHYSICAL TEST OF THE COMBINED FIRMWARE HAS BEEN PERFORMED.** Nothing in this file is evidence that the
-panel draws anything; it is evidence that the logic driving it is self-consistent and honest.
+**THE ORIENTATION DELIBERATELY DIVERGES FROM THE BENCH SCRIPT.** The bench run and firmware 3.0 were
+PORTRAIT, 240x320 with MADCTL 0x08. The researcher rotated the panel on the real unit on 2026-12-02, so
+firmware 3.1 is LANDSCAPE, 320x240 with MADCTL 0xA8. Three tests below pin that: the pins and the bus speed
+must still equal the bench script, the firmware must be landscape, and the bench script's own portrait
+values must still be recorded in the firmware, so the change stays visible instead of silently drifting.
+
+**THE 3.1 LANDSCAPE LAYOUT HAS NOT BEEN SEEN ON THE PANEL.** Firmware 3.0 passed a physical bench test on
+2026-11-29, but that was the portrait layout. Nothing in this file is evidence that the landscape pages or
+the opening mark draw correctly; it is evidence that the logic driving them is self-consistent, fits inside
+320x240, and is honest about what it does not know.
 """
 import importlib.util
 import re
@@ -35,7 +43,7 @@ def bench():
 
 
 def st(**kw):
-    base = {"fw": "3.0", "readings": {"L": (120, 200, "OK"), "R": (-1, -1, "STALE"), "B": (300, 150, "OK")},
+    base = {"fw": "3.1", "readings": {"L": (120, 200, "OK"), "R": (-1, -1, "STALE"), "B": (300, 150, "OK")},
             "levels": {"L": 2, "R": 0, "B": 1}, "overall": 2, "host": None, "host_age_ms": None,
             "radar": None, "radar_age_ms": None, "uptime_ms": 12345, "frames": {"L": (10, 0), "R": (0, 3)},
             "lamp_enabled": True, "lcd_frames": 7, "lcd_errors": 0, "mem_free": 120 * 1024}
@@ -55,10 +63,25 @@ def test_the_display_pins_match_the_bench_script_exactly(fw, bench):
         assert "%s = Pin(%d," % (n, pin) in bench
 
 
-def test_the_bus_settings_match_the_bench_script(fw, bench):
+def test_the_bus_speed_matches_the_bench_script(fw, bench):
+    """The bus is untouched by the rotation: only the MADCTL byte and the two extents differ."""
     assert fw.TFT_SPI_HZ == 40_000_000 and "baudrate=40_000_000" in bench
-    assert fw.TFT_MADCTL == 0x08 and "cmd(0x36, [0x08])" in bench
-    assert (fw.TFT_W, fw.TFT_H) == (240, 320) and "W, H = 240, 320" in bench
+
+
+def test_the_firmware_is_landscape_as_the_researcher_rotated_it(fw):
+    """2026-12-02: the panel was rotated on the real unit, so 3.1 is 320x240 with MADCTL 0xA8."""
+    assert fw.TFT_MADCTL == 0xA8, "MY | MV | BGR = landscape"
+    assert fw.TFT_MADCTL & 0x20, "MV must be set, or the controller is not in a landscape mode at all"
+    assert fw.TFT_MADCTL & 0x08, "BGR, as on the bench"
+    assert (fw.TFT_W, fw.TFT_H) == (320, 240)
+    assert fw.TFT_W > fw.TFT_H, "landscape means the wider extent is the width"
+
+
+def test_the_portrait_values_the_bench_proved_are_still_recorded(fw, bench):
+    """The divergence from the bench script must stay visible, not quietly disappear."""
+    assert fw.TFT_BENCH_MADCTL == 0x08 and "cmd(0x36, [0x08])" in bench
+    assert "W, H = 240, 320" in bench, "the bench script itself is a record and is never edited"
+    assert (fw.TFT_H, fw.TFT_W) == (240, 320), "landscape is the portrait pair swapped, not a new panel"
 
 
 def test_the_bench_script_creates_spi_before_the_control_pins(bench):
@@ -151,6 +174,26 @@ def test_an_age_that_never_arrived_is_absent_not_zero(fw):
     assert fw.age_text(250) == "250ms" and fw.age_text(1500) == "1.5s"
 
 
+def test_a_long_absence_coarsens_its_unit_instead_of_overflowing_its_column(fw):
+    """The Pico's tick runs to about 12 days; "43200.0s" would run out of the STATUS column."""
+    assert fw.age_text(150000) == "2m" and fw.age_text(7000000) == "1h"
+    for ms in (0, 999, 1000, 99999, 100000, 5999999, 6000000, 2 ** 30):
+        assert len(fw.age_text(ms)) <= 6, (ms, fw.age_text(ms))
+
+
+def test_nothing_on_the_status_page_crosses_into_the_column_beside_it(fw):
+    """Counters and ages grow for as long as the Pico is powered; the columns must still hold them."""
+    s = st(uptime_ms=2 ** 30, host_age_ms=2 ** 30, radar_age_ms=2 ** 30,
+           lcd_frames=99999999, lcd_errors=99999999,
+           frames={p: (99999999, 99999999) for p in "LRB"},
+           host={"lidar": 2, "objects": 999999, "risk": "CRITICALXX", "source": "simulation"})
+    for key, x, y, scale, text, _c in fw.page_fields(fw.LCD_PAGES.index("STATUS"), s):
+        right = x + len(text) * 8 * scale
+        assert right <= fw.TFT_W, (key, text)
+        if x == fw.STATUS_COL_L and y < 174:          # the left column, above the footer
+            assert right <= fw.STATUS_COL_R, (key, text, right)
+
+
 def test_without_the_pc_the_display_says_so_instead_of_guessing(fw):
     left, lidar, objs = fw.host_fields(None, None)
     assert left[0] == "HOST: ABSENT" and lidar[0] == "LIDAR: ?" and objs[0] == "OBJECTS: ?"
@@ -163,9 +206,75 @@ def test_a_stale_host_message_is_not_treated_as_live(fw):
 
 
 def test_the_main_page_shows_a_sensor_without_data_as_dashes_not_as_safe(fw):
-    f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(0, st())}
-    assert f["m_R"][0] == "R --.-- m" and f["w_R"][0] == "----"
-    assert f["w_R"][1] == fw.C_GREY, "no reading must not be drawn in the SAFE colour"
+    main = fw.LCD_PAGES.index("MAIN")
+    f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(main, st())}
+    assert f["d_R"][0] == "--.--" and f["s_R"][0] == "STALE"
+    assert f["d_R"][1] == fw.C_GREY, "no reading must not be drawn in the SAFE colour"
+    assert f["d_L"][0] == "1.20" and f["d_L"][1] == fw.C_RED
+
+
+def test_a_level_bar_for_a_sensor_without_data_is_not_the_safe_colour(fw):
+    """The bars are the loudest thing on the page; a dead sensor must not read as a clear side."""
+    for page in (fw.LCD_PAGES.index("MAIN"), fw.LCD_PAGES.index("PROXIMITY")):
+        marks = {k: c for k, _x, _y, _w, _h, c in fw.page_marks(page, st())}
+        assert marks["b_R"] == fw.C_DIM, "R is STALE in this state"
+        assert marks["b_R"] != fw.C_GREEN
+        assert marks["b_L"] == fw.C_RED and marks["b_B"] == fw.C_YELLOW
+
+
+def test_the_level_bar_colours_are_the_level_colours_and_nothing_else(fw):
+    for level in range(4):
+        assert fw.level_mark_colour(level, "OK") == fw.LEVEL_COLOR_565[level]
+    for status in ("STALE", "WEAK", "NODATA", "BADFRAMES"):
+        assert fw.level_mark_colour(3, status) == fw.C_DIM
+
+
+def test_the_chrome_carries_no_information(fw):
+    """Decoration is drawn once per page change and never refreshed, so it must never show a value.
+
+    Everything page_chrome returns is a plain rectangle in a fixed colour that does not depend on any
+    reading, level or host field. If a level colour ever appeared here it would be frozen at whatever it
+    was when the page was entered, which is exactly how a screen starts lying.
+    """
+    level_colours = set(fw.LEVEL_COLOR_565)
+    for page in range(len(fw.LCD_PAGES)):
+        a = fw.page_chrome(page)
+        b = fw.page_chrome(page)
+        assert a == b, "chrome must not depend on anything that changes"
+        for _x, _y, _w, _h, colour in a:
+            assert colour not in level_colours, (fw.LCD_PAGES[page], colour)
+
+
+def test_every_page_keeps_the_title_strip(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        f = {k: (t, c) for k, _x, _y, _s, t, c in fw.page_fields(page, st())}
+        assert f["title"][0] == "BANTAY"
+        assert f["fw"][0] == "v3.1", "the title strip states the firmware that drew it"
+        assert f["page"][0] == fw.LCD_PAGES[page], "the page names itself, because pages rotate on a timer"
+
+
+def test_the_page_name_is_right_aligned_and_never_collides_with_the_title(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        f = {k: (x, s, t) for k, x, _y, s, t, _c in fw.page_fields(page, st())}
+        px, ps, pt = f["page"]
+        assert px + len(pt) * 8 * ps == fw.TFT_W - 8, "right-aligned against the panel edge"
+        fx, fs, ft = f["fw"]
+        assert fx + len(ft) * 8 * fs < px, "the version must not run into the page name"
+
+
+def test_the_chrome_and_the_marks_stay_inside_the_panel(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        for x, y, w, h, _c in fw.page_chrome(page):
+            assert 0 <= x and 0 <= y and x + w <= fw.TFT_W and y + h <= fw.TFT_H, fw.LCD_PAGES[page]
+            assert w > 0 and h > 0
+        for key, x, y, w, h, _c in fw.page_marks(page, st()):
+            assert 0 <= x and x + w <= fw.TFT_W and y + h <= fw.TFT_H, (fw.LCD_PAGES[page], key)
+
+
+def test_mark_keys_are_unique_so_their_cache_cannot_collide(fw):
+    for page in range(len(fw.LCD_PAGES)):
+        keys = [mk[0] for mk in fw.page_marks(page, st())]
+        assert len(keys) == len(set(keys)), fw.LCD_PAGES[page]
 
 
 def test_the_proximity_page_names_the_sides_in_full(fw):
@@ -206,7 +315,7 @@ def test_a_fresh_radar_frame_states_its_own_coarseness(fw):
     assert "10 deg sectors" in texts(fw.page_fields(fw.LCD_PAGES.index("RADAR"), s))
 
 
-def test_every_field_fits_the_240_pixel_panel(fw):
+def test_every_field_fits_the_panel_width(fw):
     for page in range(len(fw.LCD_PAGES)):
         s = st(host={"lidar": 2, "objects": 999, "risk": "CRITICAL", "source": "simulation"},
                host_age_ms=10, radar=(10.0, [60] * 36), radar_age_ms=10,
@@ -215,7 +324,7 @@ def test_every_field_fits_the_240_pixel_panel(fw):
             assert x + len(text) * 8 * scale <= fw.TFT_W, (fw.LCD_PAGES[page], key, text)
 
 
-def test_every_field_fits_the_320_pixel_height(fw):
+def test_every_field_fits_the_panel_height(fw):
     for page in range(len(fw.LCD_PAGES)):
         for key, _x, y, scale, _t, _c in fw.page_fields(page, st()):
             assert y + 8 * scale <= fw.TFT_H, (fw.LCD_PAGES[page], key)
@@ -423,12 +532,81 @@ def test_every_opening_row_fits_the_panel_and_is_centred(fw):
         assert abs((fw.TFT_W - len(text) * 8 * scale) // 2 - x) <= 8, text
 
 
+def test_the_opening_screen_draws_the_bantay_mark(fw):
+    """The arch, its two legs and the centre dot, in the icon's own two colours and nothing else."""
+    rects = fw.logo_rects(0, 0, 76)
+    assert rects, "the mark must actually be drawn"
+    colours = {r[4] for r in rects}
+    assert colours == {fw.C_TERRA, fw.C_LOGO_DOT}
+    assert rects[-1][4] == fw.C_LOGO_DOT, "the dot is drawn last, so it sits on top of the arch"
+
+
+def test_the_mark_stays_inside_the_box_it_was_given(fw):
+    size = 76
+    h = fw.logo_height(size)
+    for x, y, w, rh, _c in fw.logo_rects(40, 30, size):
+        assert 40 <= x and x + w <= 40 + size, (x, w)
+        assert 30 <= y and y + rh <= 30 + h, (y, rh)
+        assert w > 0 and rh > 0
+
+
+def test_the_mark_keeps_the_proportions_of_the_desktop_icon(fw):
+    """Same shape as frontend/public/logo.svg and bantay.ico, so the two cannot drift apart."""
+    lx0, ly0, lx1, ly1 = fw.LOGO_BOX
+    assert (lx0, ly0, lx1, ly1) == (36, 52, 220, 204), "the SVG's own arch-plus-legs bounds"
+    assert fw.LOGO_ARCH_R == (48, 92) and fw.LOGO_DOT_R == 26
+    for size in (40, 76, 120):
+        assert abs(fw.logo_height(size) / float(size) - (ly1 - ly0) / float(lx1 - lx0)) < 0.02
+
+
+def test_the_mark_is_hollow_where_the_arch_is_hollow(fw):
+    """An arch is a solid crown on top, two separate sides below it, and two legs at the bottom."""
+    rects = [r for r in fw.logo_rects(0, 0, 184) if r[4] == fw.C_TERRA]
+    rows = {}
+    for r in rects:
+        rows.setdefault(r[1], []).append(r)
+    assert len(rows[0]) == 1, "the crown of the arch is one solid bar"
+    assert len(rows[50]) == 2, "below the inner radius the ring is two separate sides"
+    assert len(rows[fw.logo_height(184) - 1]) == 2, "the lowest row is the two legs the arch stands on"
+    left, right = sorted(rows[50], key=lambda r: r[0])
+    assert left[0] + left[2] < right[0], "the two sides must not touch, or the arch is not hollow"
+
+
+def test_the_opening_mark_is_centred_above_the_wordmark(fw):
+    rects = fw.splash_logo_rects()
+    xs = [r[0] for r in rects] + [r[0] + r[2] for r in rects]
+    assert abs((min(xs) + max(xs)) // 2 - fw.TFT_W // 2) <= 2
+    title_y = min(y for _t, _x, y, _s in fw.splash_lines())
+    assert max(r[1] + r[3] for r in rects) < title_y, "the mark sits above the text, never over it"
+
+
+def test_the_opening_screen_decoration_fits_and_is_only_decoration(fw):
+    for x, y, w, h, colour in fw.splash_chrome():
+        assert 0 <= x and 0 <= y and x + w <= fw.TFT_W and y + h <= fw.TFT_H
+        assert colour in (fw.C_CYAN, fw.C_DIM)
+
+
 def test_the_opening_message_does_not_block_acquisition(fw):
     """It is held by deferring the first page paint, not by sleeping."""
     src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
     body = src[src.index("def main():"):]
     assert "next_lcd = time.ticks_add(t0, SPLASH_MS)" in body
     assert "time.sleep_ms(SPLASH_MS)" not in body and "time.sleep(2" not in body
+
+
+def test_the_radar_dial_fits_the_landscape_panel_and_clears_the_text_column(fw):
+    cx, cy, r = fw.RADAR_CX, fw.RADAR_CY, fw.RADAR_R_PX
+    assert cx - r >= 0 and cy - r >= fw.HEADER_H, "the dial must not run under the title strip"
+    assert cy + r <= fw.TFT_H and cx + r <= fw.TFT_W
+    # the radar page's text column is framed from x=194; the dial has to stay clear of it
+    column_x = min(x for x, _y, _w, _h, _c in fw.page_chrome(fw.LCD_PAGES.index("RADAR")) if x > 100)
+    assert cx + r < column_x, "the dial and the text column must not overlap"
+
+
+def test_the_radar_page_still_shows_the_picos_own_distances(fw):
+    """The dial is the app's data. The three numbers beside it are the Pico's, and stay when the PC goes."""
+    f = {k: t for k, _x, _y, _s, t, _c in fw.page_fields(fw.LCD_PAGES.index("RADAR"), st())}
+    assert f["rd_L"] == "L 1.20 m" and f["rd_R"] == "R --.-- m"
 
 
 # --------------------------------------------------------- distances on screen

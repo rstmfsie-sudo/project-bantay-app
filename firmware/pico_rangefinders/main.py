@@ -1,4 +1,4 @@
-# PROJECT B.A.N.T.A.Y. - Raspberry Pi Pico W firmware (MicroPython 1.22+)            version 3.0
+# PROJECT B.A.N.T.A.Y. - Raspberry Pi Pico W firmware (MicroPython 1.22+)            version 3.1
 # Reads THREE Benewake TF-Luna sensors (Left / Right / Rear), streams structured, checksummed readings
 # to the PC app over USB serial, drives the two 22 mm indicator lamps and the warning LEDs from its OWN
 # measurements, and shows four pages on a 2.4 inch ILI9341 SPI display.
@@ -21,13 +21,18 @@
 # OTHER PINS (firmware choice, change freely): LEDs GP18 left, GP19 right, GP20 status (through resistors;
 #   12 V lamps need a transistor).
 #
-# 2.4 inch ILI9341 SPI DISPLAY, 240x320, red 14-pin module. Pins and settings are those PROVEN on the
-# bench by firmware/bench/bantay_tft_lamp_test.py, which the researcher ran successfully:
+# 2.4 inch ILI9341 SPI DISPLAY, 320x240 LANDSCAPE, red 14-pin module. The pins and the bus speed are those
+# PROVEN on the bench by firmware/bench/bantay_tft_lamp_test.py, which the researcher ran successfully:
 #   SCK GP10 (pin 14)   MOSI/SDI GP11 (pin 15)   RESET GP12 (pin 16)   DC GP13 (pin 17)
 #   CS GP14 (pin 19)    LED/backlight GP15 (pin 20, HIGH = on)   VCC 3V3(OUT) pin 36   GND pin 18
 #   MISO/SDO is NOT connected. The touch pins (T_CLK, T_CS, T_DIN, T_DO, T_IRQ) are NOT connected, so
 #   this firmware offers no touch controls; pages rotate on a timer and the app may select one.
-#   SPI1 at 40 MHz, MADCTL (0x36) = 0x08: portrait, BGR, the orientation the researcher confirmed.
+#   SPI1 at 40 MHz, MADCTL (0x36) = 0xA8: LANDSCAPE, BGR (MY | MV | BGR).
+#   ORIENTATION CHANGED IN 3.1, ON 2026-12-02. The bench script and firmware 3.0 ran the panel PORTRAIT,
+#   240x320 with MADCTL 0x08. The researcher rotated it on the real unit, so 3.1 is 320x240 with 0xA8 and
+#   every page, the radar dial and the opening screen are laid out again for that shape. NO PIN AND NO BUS
+#   SETTING CHANGED; the MADCTL byte and the two extents are the only departures from the bench reference,
+#   and tests pin each of them separately so the divergence stays deliberate rather than accidental.
 #   TWO ORDERING RULES, both load-bearing, both taken from the bench reference:
 #     1. SPI(1, ...) is created with NO miso= and BEFORE UART1. SPI1 RX can land on GP8, which is
 #        UART1 TX, so creating the display bus after the sensor UART would steal the LEFT TF-Luna.
@@ -78,13 +83,21 @@
 #       The Pico has no LiDAR of its own, so without a fresh $RAD the radar page says NO HOST DATA and
 #       draws nothing. It never invents a scan point.
 #
-# STATUS: protocol, page-layout and parsing logic are unit-tested on a PC. The display pins and settings
-# come from a bench run the researcher performed; THIS COMBINED FIRMWARE HAS NOT YET RUN ON THE PICO,
-# because the only unit is the researcher own and the flash is theirs to perform. firmware/pico_backup/
-# keeps v2.2 and v2.1.
+# WHAT 3.1 ADDS, beyond the rotation: the opening screen now draws the BANTAY mark from frontend/public/
+#   logo.svg (an arch on two legs with a centre dot, rasterized by logo_rects() because the Pico has no
+#   image decoder), and all four pages were redrawn for the wider panel with a title strip, cyan accent
+#   rules, outlined cards and a coloured level bar per sensor. The chrome is decoration only: every number,
+#   word and level colour is still a text field or a level bar, so no part of the new styling can be read
+#   as a measurement, and a stale frame of chrome cannot show a stale reading.
+#
+# STATUS: protocol, page-layout and parsing logic are unit-tested on a PC. Firmware 3.0 PASSED a physical
+# bench test on 2026-11-29 (panel lit, text upright and legible, pages rotating, all three sensors and both
+# lamps still working). THE 3.1 LANDSCAPE LAYOUT AND THE OPENING MARK HAVE NOT YET BEEN SEEN ON THE PANEL:
+# they are self-consistent and every field is proved by test to land inside 320x240, which is not the same
+# as somebody having looked at the screen. firmware/pico_backup/ keeps v2.2 and v2.1.
 # Install: close the BANTAY app, open Thonny, File > Save as > Raspberry Pi Pico > main.py, reset the Pico.
 
-FW_VERSION = "3.0"
+FW_VERSION = "3.1"
 FRAME_LEN = 9
 STALE_MS = 300
 PERIOD_MS = 50
@@ -93,10 +106,16 @@ BOOT_MS = 10000
 # warning levels from a sensor's own distance (cm): DANGER / WARNING / CAUTION. Research values, not certified;
 # the same defaults as the app's Settings (prox_danger_m / prox_warning_m / prox_caution_m).
 DANGER_CM, WARNING_CM, CAUTION_CM = 50, 100, 200
-# ---- 2.4 inch ILI9341 display (pins and settings from firmware/bench/bantay_tft_lamp_test.py) ----
-TFT_W, TFT_H = 240, 320
+# ---- 2.4 inch ILI9341 display (pins and bus settings from firmware/bench/bantay_tft_lamp_test.py) ----
+# ORIENTATION CHANGED ON 2026-12-02 (firmware 3.1). The bench script ran the panel PORTRAIT: 240x320 with
+# MADCTL 0x08. The researcher rotated it to LANDSCAPE on the real unit - 320x240 with MADCTL 0xA8 (MY | MV |
+# BGR) - and every page, the radar geometry and the opening screen below are laid out for that. The PINS and
+# the 40 MHz bus are untouched and still match the bench script; only the MADCTL byte and the two extents
+# differ from it, and a test pins each of those three facts separately so the divergence stays deliberate.
+TFT_W, TFT_H = 320, 240
 TFT_SPI_HZ = 40000000           # the speed the bench run used successfully; diagnose before lowering it
-TFT_MADCTL = 0x08               # portrait, BGR, the confirmed orientation
+TFT_MADCTL = 0xA8               # landscape, BGR (MY | MV | BGR): the researcher's confirmed rotation
+TFT_BENCH_MADCTL = 0x08         # what the bench script used, portrait; kept here so the change is visible
 TFT_SCK, TFT_MOSI, TFT_RST, TFT_DC, TFT_CS, TFT_BL = 10, 11, 12, 13, 14, 15
 LCD_PERIOD_MS = 200             # at most 5 redraws a second, and only of the fields that changed
 LCD_ROTATE_MS = 6000            # automatic page rotation; there is no touchscreen to change pages with
@@ -108,9 +127,19 @@ RAD_MAX_SECTORS = 180           # a longer $RAD line is rejected rather than tru
 STDIN_MAX = 640                 # $RAD is the longest line the app may send
 RADAR_RINGS_M = (1.0, 2.0, 4.0)
 RADAR_MAX_M = 6.0               # the radar page outer edge
+# Radar plot geometry on the 320x240 panel: the dial sits left of centre, with a text column to its right.
+RADAR_CX, RADAR_CY, RADAR_R_PX = 110, 120, 78
+HEADER_H = 26                   # the title strip every page keeps, so the content area starts below it
 SPLASH_MS = 2500                # how long the opening message stays before the first page is drawn
 SPLASH_TITLE = "PROJECT BANTAY"
 SPLASH_TAGLINE = "Never Ride Blind"
+SPLASH_SUB = "BLIND SPOT WARNING SYSTEM"
+# The BANTAY mark from frontend/public/logo.svg, drawn with filled rectangles because the Pico has no image
+# decoder and no room for a bitmap. Logical coordinates are the SVG's own 256-unit viewBox.
+LOGO_SIZE = 76                  # width of the drawn mark, in pixels; the height follows the aspect ratio
+LOGO_BOX = (36, 52, 220, 204)   # x0, y0, x1, y1 of the mark inside the 256-unit viewBox
+LOGO_ARCH_R = (48, 92)          # inner and outer radius of the arch, centred on (128, 144)
+LOGO_DOT_R = 26
 # A TF-Luna frame arrives every ~50 ms and the raw value jitters by a few centimetres. The Pico shows and
 # judges the MEDIAN of this many recent valid frames, which removes single bad frames without inventing a
 # value: every number in the window is a real measurement. 5 frames is about 250 ms of history.
@@ -316,7 +345,7 @@ def parse_test_command(body):
 # main(). That is what lets the four pages be tested on a PC without a display attached.
 
 def rgb565(r, g, b):
-    """16-bit colour, the format MADCTL 0x08 expects (BGR order is handled by the panel, not here)."""
+    """16-bit colour. BGR order is handled by the panel's MADCTL byte, not here."""
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
 
 
@@ -327,6 +356,13 @@ C_RED = rgb565(255, 40, 30)
 C_YELLOW = rgb565(255, 210, 0)
 C_GREEN = rgb565(0, 200, 70)
 C_BLUE = rgb565(70, 150, 255)
+# Chrome colours, new in 3.1. The background stays black: it is the cheapest thing to draw, it is what the
+# dirty-field cache erases with, and a thin bright rule on black is far more legible on a 2.4 inch panel than
+# a filled coloured band would be. These are decoration only; no level or reading is ever shown in them.
+C_CYAN = rgb565(0, 225, 255)        # the accent: rules, brackets, titles
+C_DIM = rgb565(0, 95, 125)          # the same accent, dimmed: panel outlines and tick marks
+C_TERRA = rgb565(201, 111, 74)      # the BANTAY mark's arch (#C96F4A, from frontend/public/logo.svg)
+C_LOGO_DOT = rgb565(229, 138, 82)   # the mark's centre dot (#E58A52)
 # Level 0..3 as this firmware measures them in level_for(): safe, caution, warning, danger. These are the
 # PICO own thresholds (DANGER_CM / WARNING_CM / CAUTION_CM), not the app four alert levels, and the STATUS
 # page says so. The colours match backend/indicators.py LEVEL_COLOR so a lamp and the screen cannot disagree.
@@ -350,13 +386,32 @@ def dist_text(cm, status, unit=False):
     return ("%.2f m" if unit else "%.2f") % (cm / 100.0)
 
 
+def short_count(n):
+    """A counter in at most four characters, so a long run can never widen its column: 9999, 42k, 7M."""
+    try:
+        n = int(n or 0)
+    except (TypeError, ValueError):
+        return "?"
+    if n < 0:
+        return "0"
+    if n < 10000:
+        return "%d" % n
+    if n < 10000000:
+        return "%dk" % (n // 1000)
+    return "%dM" % (n // 1000000)
+
+
 def age_text(age_ms):
     """How old something is, or ABSENT when it never arrived. No age is ever shown as zero by default."""
     if age_ms is None:
         return "ABSENT"
     if age_ms < 1000:
         return "%dms" % age_ms
-    return "%.1fs" % (age_ms / 1000.0)
+    if age_ms < 100000:
+        return "%.1fs" % (age_ms / 1000.0)
+    if age_ms < 6000000:
+        return "%dm" % (age_ms // 60000)
+    return "%dh" % (age_ms // 3600000)
 
 
 def cal_correct(cm, points):
@@ -453,89 +508,287 @@ def host_fields(host, host_age_ms):
             ("OBJECTS: %d" % host.get("objects", 0), C_WHITE))
 
 
+# ---- layout geometry for the 320x240 landscape panel -------------------------------------------------
+# Text is the built-in 8x8 font scaled by whole numbers, so a character is 8*scale wide and 8*scale tall:
+# 40 characters across the panel at scale 1, 20 at scale 2, 13 at scale 3. Every x below is chosen from
+# those widths rather than guessed, and a test walks every field of every page to prove it lands inside
+# the panel. The content area starts at HEADER_H, which the title strip occupies on all four pages.
+MAIN_COLS = (8, 112, 216)       # three equal sensor cards, 96 px wide, across the 320 px panel
+MAIN_COL_W = 96
+PROX_ROWS = (34, 100, 166)      # three full-width sensor rows, 66 px apart
+STATUS_COL_L, STATUS_COL_R = 8, 172
+
+
+def rows_right_x(text, scale, margin=8):
+    """The x that right-aligns `text` against the panel edge. Used for the page name in the title strip."""
+    return max(0, TFT_W - margin - len(text) * 8 * scale)
+
+
+def frame_rects(x, y, w, h, colour, t=1):
+    """A hollow rectangle as four filled bars, because the display primitive is a filled rectangle."""
+    return [(x, y, w, t, colour), (x, y + h - t, w, t, colour),
+            (x, y, t, h, colour), (x + w - t, y, t, h, colour)]
+
+
+def header_chrome():
+    """The title strip: an accent rule under it and a bracket at each end. Drawn once per page change."""
+    return [(0, HEADER_H - 2, TFT_W, 2, C_CYAN),
+            (0, 2, 3, HEADER_H - 6, C_CYAN), (TFT_W - 3, 2, 3, HEADER_H - 6, C_CYAN)]
+
+
+def page_chrome(page):
+    """Static decoration for one page as (x, y, w, h, colour) filled rectangles.
+
+    This is the part of the screen that never changes while a page is shown, so it is drawn once when the
+    page is entered and then left alone: the per-refresh work stays the few short strings whose text or
+    colour actually moved. Nothing here carries information - every number, word and level colour is a text
+    field or a mark, so a stale frame can never be misread as a reading.
+    """
+    name = LCD_PAGES[page % len(LCD_PAGES)]
+    out = header_chrome()
+    if name == "MAIN":
+        out.append((8, 84, TFT_W - 16, 1, C_DIM))
+        for cx in MAIN_COLS:
+            out.extend(frame_rects(cx, 88, MAIN_COL_W, 80, C_DIM))
+        out.append((8, 174, TFT_W - 16, 1, C_DIM))
+    elif name == "RADAR":
+        out.extend(frame_rects(194, 30, 122, 180, C_DIM))
+        out.append((8, 216, TFT_W - 16, 1, C_DIM))
+    elif name == "PROXIMITY":
+        for y in PROX_ROWS:
+            out.extend(frame_rects(8, y - 6, TFT_W - 16, 56, C_DIM))
+    else:                                   # STATUS
+        out.extend(frame_rects(4, 28, TFT_W - 8, 142, C_DIM))
+        out.append((164, 30, 1, 138, C_DIM))
+        out.append((8, 174, TFT_W - 16, 1, C_DIM))
+    return out
+
+
+def level_mark_colour(level, status):
+    """The colour of a level bar. A sensor with no reading gets the dim accent, never the SAFE colour."""
+    if status != "OK":
+        return C_DIM
+    return LEVEL_COLOR_565[min(max(level, 0), 3)]
+
+
+def page_marks(page, st):
+    """Level bars for one page as (key, x, y, w, h, colour).
+
+    A bar is a filled rectangle whose colour is a measured level, so unlike page_chrome it is redrawn when
+    that level moves. It is cached by key exactly as the text fields are: an unchanged bar costs nothing.
+    """
+    name = LCD_PAGES[page % len(LCD_PAGES)]
+    lv, rd = st.get("levels", {}), st.get("readings", {})
+    out = []
+    if name == "MAIN":
+        overall = min(max(st.get("overall", 0), 0), 3)
+        out.append(("statebar", 8, 62, 168, 6, LEVEL_COLOR_565[overall]))
+        for i, pos in enumerate(("L", "R", "B")):
+            _cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
+            out.append(("b_" + pos, MAIN_COLS[i] + 4, 154, MAIN_COL_W - 8, 8,
+                        level_mark_colour(lv.get(pos, 0), status)))
+    elif name == "PROXIMITY":
+        for i, pos in enumerate(("L", "R", "B")):
+            _cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
+            out.append(("b_" + pos, 12, PROX_ROWS[i] + 40, TFT_W - 24, 7,
+                        level_mark_colour(lv.get(pos, 0), status)))
+    return out
+
+
+def host_words(host, host_age_ms):
+    """The risk and source words the PC sent, or "?" when it is not talking to us. Display only."""
+    live = host is not None and host_age_ms is not None and host_age_ms <= HOST_STALE_MS
+    if not live:
+        return "?", "?"
+    return (host.get("risk") or "?")[:10], (host.get("source") or "?")[:10]
+
+
 def page_fields(page, st):
     """Fields for one page as (key, x, y, scale, text, colour).
 
     The renderer draws a field only when its text or colour changed since the last time, which is what keeps
-    a 240x320 panel readable at 5 Hz without ever blocking the sensor loop. `key` identifies the slot.
+    a 320x240 panel readable at 5 Hz without ever blocking the sensor loop. `key` identifies the slot.
     """
     name = LCD_PAGES[page % len(LCD_PAGES)]
     host, lidar, objects = host_fields(st.get("host"), st.get("host_age_ms"))
+    risk, source = host_words(st.get("host"), st.get("host_age_ms"))
     lv = st.get("levels", {})
     rd = st.get("readings", {})
-    overall = st.get("overall", 0)
-    out = [("title", 8, 6, 2, "BANTAY " + st.get("fw", FW_VERSION), C_WHITE),
-           ("page", 8, 28, 2, name, C_BLUE)]
+    overall = min(max(st.get("overall", 0), 0), 3)
+    fw = st.get("fw", FW_VERSION)
+    # The title strip, on every page: the project on the left, the page name right-aligned.
+    out = [("title", 8, 5, 2, "BANTAY", C_CYAN),
+           ("fw", 110, 11, 1, "v" + fw, C_GREY),
+           ("page", rows_right_x(name, 2), 5, 2, name, C_WHITE)]
     if name == "MAIN":
-        out.append(("state", 8, 58, 3, LEVEL_WORD[min(max(overall, 0), 3)], LEVEL_COLOR_565[min(max(overall, 0), 3)]))
-        out.append(("host", 8, 96, 2, host[0], host[1]))
-        out.append(("lidar", 8, 118, 2, lidar[0], lidar[1]))
-        out.append(("objects", 8, 140, 2, objects[0], objects[1]))
-        y = 176
-        for pos in ("L", "R", "B"):
+        out.append(("state", 8, 34, 3, LEVEL_WORD[overall], LEVEL_COLOR_565[overall]))
+        out.append(("host", 190, 34, 1, host[0], host[1]))
+        out.append(("lidar", 190, 48, 1, lidar[0], lidar[1]))
+        out.append(("objects", 190, 62, 1, objects[0], objects[1]))
+        for i, pos in enumerate(("L", "R", "B")):
+            cx = MAIN_COLS[i]
             cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
             level = min(max(lv.get(pos, 0), 0), 3)
             col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
-            out.append(("m_" + pos, 8, y, 2, "%s %s" % (pos, dist_text(cm, status, unit=True)), col))
-            out.append(("w_" + pos, 136, y, 2, LEVEL_SHORT[level] if status == "OK" else "----", col))
-            y += 26
+            out.append(("n_" + pos, cx + 6, 94, 1, SIDE_NAME[pos], C_CYAN))
+            out.append(("d_" + pos, cx + 2, 110, 2, dist_text(cm, status), col))
+            out.append(("u_" + pos, cx + 84, 118, 1, "m", C_GREY))
+            out.append(("s_" + pos, cx + 6, 136, 1,
+                        LEVEL_WORD[level] if status == "OK" else STATUS_SHORT.get(status, status), col))
+        out.append(("foot1", 8, 182, 1, "Pico thresholds %d/%d/%d cm" % (DANGER_CM, WARNING_CM, CAUTION_CM),
+                    C_GREY))
+        out.append(("foot2", 8, 196, 1, "its own, not the app levels", C_GREY))
+        out.append(("foot3", 8, 210, 1, "median of %d real frames" % MEDIAN_N, C_GREY))
     elif name == "RADAR":
         fresh = st.get("radar") is not None and (st.get("radar_age_ms") or 0) <= RAD_STALE_MS
         step = st["radar"][0] if st.get("radar") else None
-        out.append(("note", 8, 288, 2, ("%.0f deg sectors" % step) if (fresh and step) else "NO HOST DATA",
+        sectors = len(st["radar"][1]) if st.get("radar") else 0
+        out.append(("note", 200, 36, 1, ("%.0f deg sectors" % step) if (fresh and step) else "NO HOST DATA",
                     C_GREY if fresh else C_YELLOW))
+        out.append(("rng", 200, 52, 1, "RANGE %.0f m" % RADAR_MAX_M, C_GREY))
+        out.append(("sect", 200, 68, 1, "SECTORS %d" % (sectors if fresh else 0), C_GREY))
+        out.append(("rage", 200, 84, 1, "AGE " + age_text(st.get("radar_age_ms")), C_GREY))
+        out.append(("rlvl", 200, 104, 2, LEVEL_SHORT[overall], LEVEL_COLOR_565[overall]))
+        out.append(("rhost", 200, 130, 1, host[0], host[1]))
+        # The three TF-Luna distances, repeated here so the radar page is still useful when the app is gone.
+        # These are the Pico's own measurements; the dial beside them is not.
+        for i, pos in enumerate(("L", "R", "B")):
+            cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
+            level = min(max(lv.get(pos, 0), 0), 3)
+            out.append(("rd_" + pos, 200, 152 + 16 * i, 1, "%s %s" % (pos, dist_text(cm, status, unit=True)),
+                        LEVEL_COLOR_565[level] if status == "OK" else C_GREY))
         # The Pico has no LiDAR. Without a fresh $RAD nothing is drawn, and the page says why.
-        out.append(("src", 8, 308, 1, "sent by the app" if fresh else "the Pico has no LiDAR of its own",
+        out.append(("src", 8, 224, 1, "sent by the app" if fresh else "the Pico has no LiDAR of its own",
                     C_GREY))
     elif name == "PROXIMITY":
-        y = 58
-        for pos in ("L", "R", "B"):
+        for i, pos in enumerate(("L", "R", "B")):
+            y = PROX_ROWS[i]
             cm, _amp, status = rd.get(pos, (-1, -1, "NODATA"))
             level = min(max(lv.get(pos, 0), 0), 3)
             col = LEVEL_COLOR_565[level] if status == "OK" else C_GREY
-            out.append(("n_" + pos, 8, y, 2, SIDE_NAME[pos], C_WHITE))
-            out.append(("d_" + pos, 8, y + 22, 3, dist_text(cm, status, unit=True), col))
-            out.append(("s_" + pos, 8, y + 52, 2,
+            out.append(("n_" + pos, 12, y, 2, SIDE_NAME[pos], C_CYAN))
+            out.append(("s_" + pos, 12, y + 22, 1,
                         LEVEL_WORD[level] if status == "OK" else STATUS_SHORT.get(status, status), col))
-            y += 84
+            out.append(("d_" + pos, 144, y + 2, 3, dist_text(cm, status, unit=True), col))
     else:                                   # STATUS
         fr = st.get("frames", {})
-        out.append(("up", 8, 58, 2, "UP %ds" % int((st.get("uptime_ms") or 0) / 1000), C_WHITE))
-        out.append(("lamps", 8, 80, 2, "LAMPS " + ("ON" if st.get("lamp_enabled") else "OFF"),
+        cl, cr = STATUS_COL_L, STATUS_COL_R
+        out.append(("up", cl, 36, 1, "UP %ds" % int((st.get("uptime_ms") or 0) / 1000), C_WHITE))
+        out.append(("lamps", cl, 52, 1, "LAMPS " + ("ON" if st.get("lamp_enabled") else "OFF"),
                     C_GREEN if st.get("lamp_enabled") else C_GREY))
-        out.append(("host2", 8, 102, 2, host[0], host[1]))
-        out.append(("hage", 8, 124, 2, "AGE " + age_text(st.get("host_age_ms")), C_GREY))
-        out.append(("rage", 8, 146, 2, "RADAR " + age_text(st.get("radar_age_ms")), C_GREY))
-        out.append(("lcd", 8, 168, 2, "LCD %d/%de" % (st.get("lcd_frames", 0), st.get("lcd_errors", 0)), C_GREY))
-        out.append(("mem", 8, 190, 2, "MEM %s" % (("%dk" % (st["mem_free"] // 1024)) if st.get("mem_free") else "?"), C_GREY))
-        out.append(("fhdr", 8, 218, 2, "FRAMES OK/BAD", C_WHITE))
-        y = 240
+        out.append(("host2", cl, 68, 1, host[0], host[1]))
+        out.append(("hage", cl, 84, 1, "HOST AGE " + age_text(st.get("host_age_ms")), C_GREY))
+        out.append(("rage", cl, 100, 1, "RADAR AGE " + age_text(st.get("radar_age_ms")), C_GREY))
+        out.append(("lcd", cl, 116, 1, "LCD %s/%se" % (short_count(st.get("lcd_frames", 0)),
+                                                        short_count(st.get("lcd_errors", 0))),
+                    C_GREY))
+        out.append(("mem", cl, 132, 1,
+                    "MEM %s" % (("%dk" % (st["mem_free"] // 1024)) if st.get("mem_free") else "?"), C_GREY))
+        out.append(("scr", cl, 148, 1, "SCREEN %dx%d" % (TFT_W, TFT_H), C_GREY))
+        out.append(("fhdr", cr, 36, 1, "FRAMES OK/BAD", C_CYAN))
+        y = 52
         for pos in ("L", "R", "B"):
             ok, bad = fr.get(pos, (0, 0))
-            out.append(("f_" + pos, 8, y, 2, "%s %s/%s" % (pos, short_count(ok), short_count(bad)),
+            out.append(("f_" + pos, cr, y, 1, "%s %s/%s" % (pos, short_count(ok), short_count(bad)),
                         C_GREY if bad == 0 else C_YELLOW))
-            y += 22
+            y += 16
+        out.append(("risk", cr, 108, 1, "RISK: " + risk, C_GREY))
+        out.append(("srcw", cr, 124, 1, "SRC: " + source, C_GREY))
+        out.append(("objs", cr, 140, 1, objects[0], objects[1]))
+        out.append(("lid2", cr, 156, 1, lidar[0], lidar[1]))
         # These are the PICO's own thresholds, not the app's four alert levels. Saying so on the screen
         # stops the two vocabularies being read as one.
-        out.append(("thr", 8, 292, 1, "Pico thresholds %d/%d/%d cm"
+        out.append(("thr", cl, 182, 1, "Pico thresholds %d/%d/%d cm"
                     % (DANGER_CM, WARNING_CM, CAUTION_CM), C_GREY))
-        out.append(("thr2", 8, 304, 1, "its own, not the app levels", C_GREY))
+        out.append(("thr2", cl, 196, 1, "its own, not the app levels", C_GREY))
+        out.append(("thr3", cl, 210, 1, "lamp current UNMEASURED", C_GREY))
     return out
 
 
-def splash_lines():
-    """The opening message, as (text, y, scale) rows centred on a 240 px panel.
+def logo_rects(x, y, size=LOGO_SIZE):
+    """The BANTAY mark as filled rectangles: the arch in terracotta, the centre dot in orange.
 
-    Centring is computed from the text length rather than hard-coded, so changing the wording cannot push
-    it off the edge; a test checks every row still fits.
+    It is the same shape as frontend/public/logo.svg and bantay.ico - an arch on two legs with a dot at its
+    centre - rasterized here one pixel row at a time, because the Pico has no image decoder and no room to
+    carry a bitmap. The SVG's own 256-unit viewBox is the logical coordinate system, so the proportions
+    cannot drift from the icon on the desktop. Returns (x, y, w, h, colour); the dot comes last, so drawing
+    the list in order puts it on top of the arch.
     """
-    # At scale 2 the 8x8 font fits 15 characters across 240 px. SPLASH_TAGLINE is 16, so it takes scale 1;
-    # shorten it to 15 characters or fewer if it should be large.
+    import math
+    lx0, ly0, lx1, ly1 = LOGO_BOX
+    lw, lh = lx1 - lx0, ly1 - ly0
+    h = max(1, int(round(size * lh / float(lw))))
+    s = size / float(lw)
+    ri, ro = LOGO_ARCH_R
+
+    def bar(a, b, row, colour):
+        px = x + int(round((a - lx0) * s))
+        w = max(1, int(round((b - a) * s)))
+        return (px, y + row, min(w, x + size - px), 1, colour)
+
+    out = []
+    for j in range(h):
+        yv = ly0 + (j + 0.5) * lh / float(h)
+        if yv <= 144:                                   # the arch: a half ring centred on (128, 144)
+            dy = 144 - yv
+            if dy >= ro:
+                continue
+            ox = math.sqrt(ro * ro - dy * dy)
+            if dy >= ri:                                # below the inner radius the row is solid
+                out.append(bar(128 - ox, 128 + ox, j, C_TERRA))
+            else:
+                ix = math.sqrt(ri * ri - dy * dy)
+                out.append(bar(128 - ox, 128 - ix, j, C_TERRA))
+                out.append(bar(128 + ix, 128 + ox, j, C_TERRA))
+        else:                                           # the two legs
+            out.append(bar(36, 80, j, C_TERRA))
+            out.append(bar(176, 220, j, C_TERRA))
+    for j in range(h):                                  # the dot, drawn last so it sits on top
+        yv = ly0 + (j + 0.5) * lh / float(h)
+        dy = abs(yv - 144)
+        if dy >= LOGO_DOT_R:
+            continue
+        dx = math.sqrt(LOGO_DOT_R * LOGO_DOT_R - dy * dy)
+        out.append(bar(128 - dx, 128 + dx, j, C_LOGO_DOT))
+    return out
+
+
+def logo_height(size=LOGO_SIZE):
+    """How tall logo_rects() will draw a mark of the given width."""
+    lx0, ly0, lx1, ly1 = LOGO_BOX
+    return max(1, int(round(size * (ly1 - ly0) / float(lx1 - lx0))))
+
+
+def splash_lines():
+    """The opening message, as (text, x, y, scale) rows centred on the 320 px panel.
+
+    Centring is computed from the text length rather than hard-coded, so changing the wording cannot push it
+    off the edge; a test checks every row still fits and is still centred. The mark above these rows is
+    drawn from logo_rects().
+    """
+    # At scale 2 the 8x8 font fits 20 characters across 320 px, so both the title (14) and the tagline (16)
+    # are large; the version and the subtitle are deliberately quieter at scale 1.
     rows = []
-    for text, y, scale in ((SPLASH_TITLE, 118, 2), (SPLASH_TAGLINE, 150, 1), ("v" + FW_VERSION, 190, 1)):
+    for text, y, scale in ((SPLASH_TITLE, 108, 2), (SPLASH_TAGLINE, 136, 2),
+                           ("v" + FW_VERSION, 162, 1), (SPLASH_SUB, 200, 1)):
         x = max(0, (TFT_W - len(text) * 8 * scale) // 2)
         rows.append((text, x, y, scale))
     return rows
+
+
+def splash_chrome():
+    """The opening screen's decoration: a bracket in each corner and a rule under the wordmark."""
+    c = C_CYAN
+    return [(10, 10, 30, 2, c), (10, 10, 2, 30, c),
+            (TFT_W - 40, 10, 30, 2, c), (TFT_W - 12, 10, 2, 30, c),
+            (10, TFT_H - 12, 30, 2, c), (10, TFT_H - 40, 2, 30, c),
+            (TFT_W - 40, TFT_H - 12, 30, 2, c), (TFT_W - 12, TFT_H - 40, 2, 30, c),
+            (60, 184, TFT_W - 120, 1, C_DIM)]
+
+
+def splash_logo_rects():
+    """The mark, centred above the opening wordmark."""
+    return logo_rects((TFT_W - LOGO_SIZE) // 2, 22, LOGO_SIZE)
 
 
 def radar_points(step_deg, dms, cx, cy, px_per_m, max_m=RADAR_MAX_M):
@@ -771,8 +1024,12 @@ def main():
     try:
         tft = Tft()
         tft.init()
-        for stext, sx, sy, sscale in splash_lines():
-            tft.text(stext, sx, sy, C_WHITE if sscale > 1 else C_GREY, C_BLACK, sscale)
+        # The opening screen: corner brackets, the BANTAY mark, then the wordmark. logo_rects() returns the
+        # mark one pixel row at a time, so it costs a few dozen short fills and only ever happens at boot.
+        for rx, ry, rw, rh, rc in splash_chrome() + splash_logo_rects():
+            tft.fill(rx, ry, rw, rh, rc)
+        for i, (stext, sx, sy, sscale) in enumerate(splash_lines()):
+            tft.text(stext, sx, sy, (C_CYAN, C_WHITE, C_GREY, C_GREY)[min(i, 3)], C_BLACK, sscale)
     except Exception as e:
         print(line("ERR,tft,0,%s" % str(e).replace(",", ";")))
         tft = None
@@ -827,27 +1084,35 @@ def main():
     next_lcd = time.ticks_add(t0, SPLASH_MS)
     next_rotate = time.ticks_add(t0, SPLASH_MS + LCD_ROTATE_MS)
     page, auto_index, forced_page = 0, 0, None
-    drawn, widest, static_page, last_pts = {}, {}, None, []
+    # `drawn` caches text fields and `marked` caches the level bars, both by key: a field is written only
+    # when its text or colour moved. The chrome (rules, brackets, card outlines) carries no information, so
+    # it is painted once on a page change and never touched again.
+    drawn, marked, widest, static_page, last_pts = {}, {}, {}, None, []
     host, host_ms, radar, radar_ms = None, None, None, None
 
     def radar_static():
-        """Rings, cross-hairs and the forward marker: drawn once when the radar page is entered."""
+        """Rings, cross-hairs and the bearing marks: drawn once when the radar page is entered.
+
+        The dial is left of centre on the 320x240 panel; the text column beside it is laid out by
+        page_fields and page_chrome, and nothing here is allowed to reach it. Only the dial's own area is
+        cleared, so entering the page cannot wipe a field that was already drawn.
+        """
         import math
-        cx, cy = TFT_W // 2, 150
-        px = (TFT_W // 2 - 10) / RADAR_MAX_M
-        tft.fill(0, 48, TFT_W, 220, C_BLACK)
+        cx, cy, rpx = RADAR_CX, RADAR_CY, RADAR_R_PX
+        px = rpx / RADAR_MAX_M
+        tft.fill(0, HEADER_H + 2, cx + rpx + 4, TFT_H - HEADER_H - 26, C_BLACK)
         for m in RADAR_RINGS_M:
             r = m * px
             for k in range(48):
                 a = math.radians(k * 360.0 / 48)
-                tft.fill(int(cx + r * math.cos(a)), int(cy + r * math.sin(a)), 2, 2, C_GREY)
-            tft.text("%dm" % int(m), int(cx + 3), int(cy - r - 8), C_GREY, C_BLACK, 1)
-        tft.fill(cx - 1, cy - int(RADAR_MAX_M * px), 2, int(2 * RADAR_MAX_M * px), C_GREY)
-        tft.fill(cx - int(RADAR_MAX_M * px), cy - 1, int(2 * RADAR_MAX_M * px), 2, C_GREY)
-        tft.text("FWD", cx - 12, cy - int(RADAR_MAX_M * px) - 10, C_BLUE, C_BLACK, 1)
-        tft.text("L", 2, cy - 4, C_BLUE, C_BLACK, 1)
-        tft.text("R", TFT_W - 10, cy - 4, C_BLUE, C_BLACK, 1)
-        tft.text("REAR", cx - 14, cy + int(RADAR_MAX_M * px) + 4, C_BLUE, C_BLACK, 1)
+                tft.fill(int(cx + r * math.cos(a)), int(cy + r * math.sin(a)), 2, 2, C_DIM)
+            tft.text("%dm" % int(m), int(cx + 3), int(cy - r - 9), C_GREY, C_BLACK, 1)
+        tft.fill(cx - 1, cy - rpx, 2, 2 * rpx, C_DIM)
+        tft.fill(cx - rpx, cy - 1, 2 * rpx, 2, C_DIM)
+        tft.text("FWD", cx - 12, cy - rpx - 10, C_CYAN, C_BLACK, 1)
+        tft.text("L", cx - rpx - 10, cy - 4, C_CYAN, C_BLACK, 1)
+        tft.text("R", cx + rpx + 3, cy - 4, C_CYAN, C_BLACK, 1)
+        tft.text("REAR", cx - 16, cy + rpx + 3, C_CYAN, C_BLACK, 1)
         tft.fill(cx - 3, cy - 3, 6, 6, C_WHITE)
 
     def radar_draw(pts):
@@ -970,7 +1235,9 @@ def main():
             }
             if page != static_page:
                 tft.guard(tft.fill, 0, 0, TFT_W, TFT_H, C_BLACK)
-                drawn, widest, last_pts = {}, {}, []
+                drawn, marked, widest, last_pts = {}, {}, {}, []
+                for rx, ry, rw, rh, rc in page_chrome(page):
+                    tft.guard(tft.fill, rx, ry, rw, rh, rc)
                 if LCD_PAGES[page] == "RADAR":
                     tft.guard(radar_static)
                 static_page = page
@@ -982,11 +1249,17 @@ def main():
                 if drawn.get(key) != (padded, col):
                     if tft.guard(tft.text, padded, fx, fy, col, C_BLACK, fscale):
                         drawn[key] = (padded, col)
+            # Level bars. A bar shows a MEASURED level, so it is cached and redrawn like a text field; a
+            # side with no reading is drawn in the dim accent by level_mark_colour, never in the SAFE green.
+            for key, mx, my, mw, mh, mcol in page_marks(page, lcd_state):
+                if marked.get(key) != mcol:
+                    if tft.guard(tft.fill, mx, my, mw, mh, mcol):
+                        marked[key] = mcol
             if LCD_PAGES[page] == "RADAR":
                 rfresh = (radar is not None and radar_ms is not None
                           and time.ticks_diff(now, radar_ms) <= RAD_STALE_MS)
-                pts = radar_points(radar[0], radar[1], TFT_W // 2, 150,
-                                   (TFT_W // 2 - 10) / RADAR_MAX_M) if rfresh else []
+                pts = radar_points(radar[0], radar[1], RADAR_CX, RADAR_CY,
+                                   RADAR_R_PX / RADAR_MAX_M) if rfresh else []
                 if tft.guard(radar_draw, pts):
                     last_pts = pts
             tft.frames += 1

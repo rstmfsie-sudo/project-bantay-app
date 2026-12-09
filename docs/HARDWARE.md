@@ -233,11 +233,19 @@ log is kept: a second copy of the same facts could disagree with the first.
 Recording a result is a separate, manual step: Hardware → *It lit* / *Fault* per channel. **Nothing else can
 set a channel to TESTED**, and the app reports the indicators as verified only when all six have been.
 
-## 2.4-inch ILI9341 SPI display, 240 × 320 — IMPLEMENTED IN FIRMWARE 3.0, NOT YET RUN ON THE PICO
+## 2.4-inch ILI9341 SPI display, 320 × 240 landscape — FIRMWARE 3.1
 
 **What is verified:** the researcher ran `firmware/bench/bantay_tft_lamp_test.py` on this display
-successfully. That run establishes the controller (ILI9341), the pin-out below, SPI1 at 40 MHz, MADCTL
-(`0x36`) `= 0x08` for portrait and BGR, and the initialization sequence.
+successfully. That run establishes the controller (ILI9341), the pin-out below, SPI1 at 40 MHz and the
+initialization sequence.
+
+**The orientation deliberately diverges from that bench run.** The bench script and firmware 3.0 drove the
+panel **portrait**, 240 × 320 with MADCTL (`0x36`) `= 0x08`. The researcher rotated it on the real unit on
+**2026-12-02**, so firmware **3.1** is **landscape**, 320 × 240 with **`MADCTL = 0xA8`** (`MY | MV | BGR`).
+Only the MADCTL byte and the two extents changed; **no pin and no bus setting did**. Three tests pin that
+split apart: the pins and the speed must still equal the bench script, the firmware must be landscape, and
+the bench script's own portrait values must still be recorded in the firmware so the change stays visible.
+The bench script itself is a record of what was run and is never edited.
 
 **Bench test of the combined firmware 3.0 — PASSED 2026-11-29.** The researcher uploaded 3.0 and observed
 the panel lit with upright, legible text and correct colours, the four pages rotating on their own, and all
@@ -245,8 +253,39 @@ three TF-Luna sensors and both indicator lamps still working while the display w
 Pico as firmware 3.0, link connected, 8074 good lines against 165 bad, and all three sensors `OK`. That the
 LEFT sensor on GP8/9 still reads is the evidence that creating SPI1 before UART1 does not take it away.
 
-**What is still NOT verified:** that the on-screen distances track the sensors, and the radar page, which had
-no host data because the LiDAR was disconnected and the running app was still the installed 1.2.0 build.
+**What is still NOT verified:**
+- **The 3.1 landscape layout and the opening BANTAY mark.** Nobody has seen them on the panel. Every field,
+  level bar and decoration is proved by test to land inside 320 × 240, and the layout was rendered off-line
+  to check its balance, but neither is the same as somebody having looked at the screen.
+- That the on-screen distances track the sensors.
+- The radar page, which had no host data because the LiDAR was disconnected and the running app was still
+  the installed 1.2.0 build.
+
+### What firmware 3.1 changed on the screen
+
+The rotation forced every page to be laid out again, and the opportunity was taken to make the panel
+presentable rather than merely legible. None of it changes a measurement, a level, a lamp or the protocol.
+
+- **An opening screen with the BANTAY mark.** `logo_rects()` draws the arch, its two legs and the centre dot
+  from `frontend/public/logo.svg`'s own 256-unit viewBox, one pixel row at a time, because the Pico has no
+  image decoder and no room for a bitmap. Taking the geometry from the viewBox is what stops the mark on the
+  panel drifting away from `bantay.ico` on the desktop. It holds for `SPLASH_MS` (2.5 s) by **deferring the
+  first page paint, not by sleeping**: the sensors, the lamps and the serial stream run normally underneath.
+- **A title strip on every page**, with the project on the left, the firmware version, and the page's own
+  name right-aligned. Pages rotate on a timer, so a page that names itself is a page you can read at a
+  glance.
+- **A cyan accent**: a rule under the title strip, a bracket at each end, outlined cards and a thin divider.
+  All of it is `page_chrome()`, drawn **once** when a page is entered and never refreshed.
+- **A coloured level bar per sensor** on MAIN and PROXIMITY, in the same four level colours as the lamps. A
+  side with no reading is drawn in the dim accent, **never in the SAFE green**.
+- **The radar page gained the Pico's own three distances** beside the dial, so the page still says something
+  useful when the PC is unplugged and the dial has nothing to draw.
+
+**The decoration can never be read as a measurement.** Everything in `page_chrome()` is a fixed-colour
+rectangle that depends on no reading, level or host field, and a test asserts that no level colour ever
+appears in it. If one did, it would be frozen at whatever it was when the page was entered, which is exactly
+how a screen starts lying. Every number, word and level colour on screen is a text field or a level bar, and
+both are redrawn the moment their value moves.
 
 | LCD signal | Pico pin | Notes |
 |---|---|---|
@@ -304,10 +343,10 @@ The app can also select a page (`$PAGE`, or the Hardware tab).
 
 | Page | Shows |
 |---|---|
-| MAIN | overall state, host and LiDAR status, object count, and the three distances with their levels |
-| RADAR | a real 2-D plot of what the app sends, with range rings and the forward, left, right and rear marks |
-| PROXIMITY | one block per sensor: side, distance in large type, level, and the sensor's own status word |
-| STATUS | firmware, uptime, lamp outputs, host age, radar age, display frames and errors, free memory, per-sensor frame counts, and the Pico's own thresholds |
+| MAIN | overall state with its level bar, host and LiDAR status and object count, then one card per sensor: side, distance, level word and a level bar |
+| RADAR | a real 2-D dial of what the app sends, with range rings and the forward, left, right and rear marks, and the Pico's own three distances in the column beside it |
+| PROXIMITY | one full-width row per sensor: side, level or status word, the distance in large type, and a level bar the width of the panel |
+| STATUS | uptime, lamp outputs, host and radar age, display frames and errors, free memory and the screen size in the left column; per-sensor frame counts, risk, source, object count and LiDAR state in the right; the Pico's own thresholds along the bottom |
 
 **The radar page is 2-D, and it is not the Pico's own data.** The YDLIDAR is a single-plane 360° 2-D scanner
 and is connected to the PC, not to the Pico. The app sends one nearest range per angular sector (36 sectors,

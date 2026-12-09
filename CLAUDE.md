@@ -97,9 +97,19 @@ Only then report the change as done.
   2026-11-29 that **no buzzer is wired**, so GP15 is the display backlight. Audible warnings come from the PC.
   The Pico still ran 2.2 as of 2026-11-29: upload `firmware/pico_rangefinders/main.py` with Thonny and check
   that the Hardware tab reports firmware 3.0. `firmware/pico_backup/` keeps 2.2 and 2.1.
-- Display pins, 40 MHz, MADCTL 0x08 and the init sequence are reproduced from the bench script and asserted by
-  tests. **Never reorder the display setup**: `SPI(1, ...)` before UART1 (SPI1 RX can take GP8 = UART1 TX, the
+- Display pins, 40 MHz and the init sequence are reproduced from the bench script and asserted by tests.
+  **Never reorder the display setup**: `SPI(1, ...)` before UART1 (SPI1 RX can take GP8 = UART1 TX, the
   LEFT sensor) and the control pins after `SPI(1, ...)` (SPI1 default RX is GP12 = RESET).
+- **Pico firmware 3.1 (2026-12-02) is LANDSCAPE.** The researcher rotated the panel on the real unit, so the
+  firmware is `TFT_W, TFT_H = 320, 240` with `TFT_MADCTL = 0xA8`, against the bench script's portrait
+  240x320 / `0x08`. Only those two settings diverge; no pin and no bus setting changed, `TFT_BENCH_MADCTL`
+  records the old byte, and three tests keep the split visible. The bench script is a record of what was
+  physically run and is **never edited**. 3.1 also draws the BANTAY mark on the opening screen
+  (`logo_rects()`, geometry from `frontend/public/logo.svg`'s 256-unit viewBox) and relaid all four pages
+  with a title strip, cyan accents and a level bar per sensor. `page_chrome()` is decoration drawn once per
+  page change and **must never contain a level colour** - a test asserts it, because frozen chrome showing a
+  level is how a screen starts lying. The 3.0 bench run proved the panel lights and draws; **nobody has seen
+  the 3.1 landscape layout on the panel**, and `display_state()` says so.
 - Three host-to-Pico commands are display-only and can never change a lamp, an LED or a level: `$PAGE`, `$ST`
   and `$RAD`. The Pico computes warnings from its own TF-Luna readings so they survive the PC being unplugged.
 - The Pico has no LiDAR. Its radar page draws only `$RAD` sectors the app sends (36 sectors, 10°, 2 Hz) and

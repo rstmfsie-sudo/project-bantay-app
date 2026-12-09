@@ -1051,9 +1051,12 @@ export function DisplayCard() {
         </span>
       </div>
       <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
-        240 × 320 portrait on SPI1, driven by the Pico. The pins, the 40 MHz speed, MADCTL 0x08 and the
-        initialisation sequence are the ones that worked on the bench; the combined firmware has not been run
-        on the Pico yet, so this is not yet proof that anything appears on the panel.
+        320 × 240 landscape on SPI1, driven by the Pico. The pins, the 40 MHz speed and the initialisation
+        sequence are the ones that worked on the bench. The orientation is not: the bench run and firmware
+        3.0 were portrait with MADCTL 0x08, and firmware 3.1 is landscape with 0xA8, which the researcher
+        set on the real unit on 2 December 2026. Firmware 3.0 was seen drawing on this panel; the 3.1
+        landscape pages and the opening BANTAY mark have not been, so nothing here is proof of how they
+        look.
       </p>
       <div className="kv" style={{ fontSize: 12 }}>
         <span>firmware needed</span>

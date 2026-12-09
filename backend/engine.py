@@ -472,8 +472,13 @@ class Engine:
             "implemented": True,
             "controller": "ILI9341",
             "name": "2.4 inch LCD",
-            "size": "240x320, 2.4 inch, portrait",
-            "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0x08 (portrait, BGR)" % 40.0,
+            "size": "320x240, 2.4 inch, landscape",
+            "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0xA8 (landscape, BGR)" % 40.0,
+            # The researcher rotated the panel on the real unit on 2026-12-02. The bench run and firmware
+            # 3.0 were portrait, 240x320 with MADCTL 0x08. No pin and no bus setting changed with it.
+            "orientation_changed": ("Rotated to landscape in firmware 3.1 on 2026-12-02. The bench run and "
+                                    "firmware 3.0 were portrait, 240x320 with MADCTL 0x08. Only the MADCTL "
+                                    "byte and the two extents changed; no pin and no bus setting did."),
             "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",
                      "DC": "GP13 (pin 17)", "CS": "GP14 (pin 19)", "LED": "GP15 (pin 20)",
                      "VCC": "3V3(OUT) pin 36", "GND": "pin 18"},
@@ -483,29 +488,37 @@ class Engine:
             "enabled": bool(cfg["lcd_enabled"]),
             "radar_hz": cfg["lcd_radar_hz"], "radar_sectors": cfg["lcd_radar_sectors"],
             "radar_resolution_deg": round(360.0 / max(1, int(cfg["lcd_radar_sectors"])), 1),
-            "firmware_required": "3.0",
+            "firmware_required": "3.1",
             "firmware_reported": self.rf.status.firmware,
+            # 3.0 already speaks every command this app sends; 3.1 only changes what the panel looks like,
+            # so an older Pico still works and is reported as out of date rather than as broken.
             "firmware_ok": fw >= (3, 0),
+            "firmware_current": fw >= (3, 1),
             # What the FIRMWARE says about its own panel. It is not proof that anything is visible on it.
             "reported": rep,
             "sent": {k: {"lines": v[0], "last_t": v[1]} for k, v in self.rf.status.sent.items()},
-            "bench_verified": ("The pins, the 40 MHz speed, MADCTL 0x08 and the init sequence come from "
+            "bench_verified": ("The pins, the 40 MHz speed and the init sequence come from "
                                "firmware/bench/bantay_tft_lamp_test.py, which the researcher ran "
-                               "successfully on this display."),
+                               "successfully on this display. The ORIENTATION deliberately no longer "
+                               "matches it: the bench script is portrait with MADCTL 0x08, and firmware "
+                               "3.1 is landscape with 0xA8, which the researcher set on the real unit."),
             # What was actually observed, and what was not. A physical test of part of the panel is not a
             # physical test of all of it.
             "verified": bool(cfg["lcd_verified"]),
             "verification": (
                 "PHYSICAL BENCH TEST PASSED 2026-11-29 on firmware 3.0: the panel lit with upright, "
                 "legible text and correct colours, the pages rotated on their own, and all three TF-Luna "
-                "sensors and both indicator lamps kept working while it was drawing. NOT yet checked: that "
-                "the on-screen distances track the sensors, and the radar page, which had no host data "
-                "because the LiDAR was disconnected and the running app was still 1.2.0."
+                "sensors and both indicator lamps kept working while it was drawing. THAT RUN WAS THE "
+                "PORTRAIT LAYOUT. Firmware 3.1 rotates the panel to landscape and redraws all four pages "
+                "and the opening screen, and none of that has been seen on the panel yet."
                 if cfg["lcd_verified"] else
                 "PENDING: upload firmware/pico_rangefinders/main.py with Thonny and check that this card "
-                "reports firmware 3.0 and a drawing panel."),
+                "reports firmware 3.1 and a drawing panel."),
             "not_verified": ([] if not cfg["lcd_verified"] else
-                             ["the on-screen distances tracking the real sensors",
+                             ["the 3.1 LANDSCAPE layout and the opening BANTAY mark, which nobody has seen "
+                              "on the panel. Every field is proved by test to fit inside 320x240, which is "
+                              "not the same as somebody having looked at the screen",
+                              "the on-screen distances tracking the real sensors",
                               "the radar page with live host data",
                               "the panel's current and the 3.3 V headroom with everything drawing"]),
             "note": ("The Pico has no LiDAR, so the radar page shows only what the app sends it. Without a "
@@ -1324,9 +1337,10 @@ class Engine:
             "traffic_mode": cfg["traffic_mode"],
             "indicators": self.indicator_state(cfg),
             "motion_model": self.motion_model_state(),
-            # The ILI9341 display is implemented in Pico firmware 3.0 from a bench run the researcher
-            # performed. The COMBINED firmware has not yet run on the Pico, so `verified` stays False.
-            "tft": {"status": "IMPLEMENTED IN FIRMWARE 3.0", "implementation": "AWAITING UPLOAD TO THE PICO",
+            # Firmware 3.0 drew this panel on the bench, in PORTRAIT. 3.1 rotates it to landscape and
+            # redraws every page; that has not been seen on the hardware, and display_state() says so.
+            "tft": {"status": "IMPLEMENTED IN FIRMWARE 3.1 (LANDSCAPE)",
+                    "implementation": "AWAITING UPLOAD TO THE PICO",
                     **self.display_state(cfg)},
             "replay": self.replay.state(),
             "ports": ports,

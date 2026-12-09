@@ -32,8 +32,12 @@ Read, not executed. Four details in it are load-bearing and must survive integra
 2. `rst`, `dc`, `cs` and `bl` are constructed **after** `SPI()`. Its comment gives the reason: SPI1's default
    MISO pin would otherwise claim them. On the RP2040, SPI1 RX can be GP8 or GP12 — GP12 is the display's
    RESET and GP8 is UART1 TX. This is the same reason the brief requires SPI1 to be initialised before UART1.
-3. Init sequence: `0x01` software reset, `0x11` sleep out, `0x3A = 0x55` for 16-bit colour, `0x36 = 0x08` for
-   portrait and BGR, `0x29` display on, then `bl(1)` for the backlight.
+3. Init sequence: `0x01` software reset, `0x11` sleep out, `0x3A = 0x55` for 16-bit colour, `0x36` for the
+   orientation, `0x29` display on, then `bl(1)` for the backlight. The bench script sends `0x36 = 0x08`
+   (portrait, BGR) and firmware 3.0 reproduced it. **Firmware 3.1 sends `0x36 = 0xA8`** (landscape, BGR):
+   the researcher rotated the panel on the real unit on 2026-12-02, so the firmware is 320 × 240 and every
+   page is laid out for that. This is the only load-bearing detail that deliberately departs from the bench
+   script; the sequence, the pins and the 40 MHz bus are unchanged.
 4. Lamp pins use `Pin(n, Pin.OUT, value=0, drive=Pin.DRIVE_3)` inside a `try`, falling back to a plain output.
    `DRIVE_3` selects the RP2040's 12 mA drive *setting*. It does not measure what the lamp draws.
 

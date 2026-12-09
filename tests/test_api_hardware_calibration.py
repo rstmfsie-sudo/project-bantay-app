@@ -45,7 +45,7 @@ def test_pico_disconnect_and_reconnect_do_not_restart_the_app(cl):
 def test_status_reports_the_shared_pico_link_and_the_tested_tft(cl):
     s = cl.get("/api/status").json()
     assert "one shared USB serial link" in s["pico"]["role"]
-    assert s["tft"]["status"] == "IMPLEMENTED IN FIRMWARE 3.0"
+    assert s["tft"]["status"] == "IMPLEMENTED IN FIRMWARE 3.1 (LANDSCAPE)"
     assert s["tft"]["verified"] is True and s["tft"]["controller"] == "ILI9341"
     assert s["tft"]["implemented"] is True
     assert "PHYSICAL BENCH TEST PASSED 2026-11-29" in s["tft"]["verification"]
@@ -403,14 +403,26 @@ def test_the_display_endpoint_tells_the_truth_about_what_is_verified(cl):
     d = cl.get("/api/display").json()
     assert d["implemented"] is True and d["controller"] == "ILI9341"
     assert d["pages"] == ["MAIN", "RADAR", "PROXIMITY", "STATUS"]
-    assert d["firmware_required"] == "3.0"
+    assert d["firmware_required"] == "3.1"
     # No Pico is reachable in these tests, so nothing may claim to be working.
     assert d["firmware_ok"] is False and d["reported"] is None
+    assert d["firmware_current"] is False
     # The bench test of 2026-11-29 passed, so the panel itself is verified; what it did NOT cover is listed.
     assert d["verified"] is True and "PHYSICAL BENCH TEST PASSED 2026-11-29" in d["verification"]
-    assert "NOT yet checked" in d["verification"]
+    assert "THAT RUN WAS THE PORTRAIT LAYOUT" in d["verification"]
     assert any("radar" in x for x in d["not_verified"])
+    assert any("LANDSCAPE" in x for x in d["not_verified"]),         "the 3.1 layout has not been seen on the panel and the endpoint must say so"
     assert "ran" in d["bench_verified"] and "bantay_tft_lamp_test.py" in d["bench_verified"]
+
+
+def test_the_display_endpoint_is_honest_that_the_orientation_left_the_bench_script(cl):
+    """The researcher rotated the panel on 2026-12-02; the bench run it is compared against was portrait."""
+    d = cl.get("/api/display").json()
+    assert "320x240" in d["size"] and "landscape" in d["size"]
+    assert "0xA8" in d["bus"] and "40 MHz" in d["bus"]
+    assert "0x08" in d["orientation_changed"] and "2026-12-02" in d["orientation_changed"]
+    assert "no pin and no bus setting did" in d["orientation_changed"]
+    assert "0x08" in d["bench_verified"], "the card must still name what the bench actually proved"
 
 
 def test_the_display_reports_its_own_radar_coarseness(cl):

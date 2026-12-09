@@ -101,7 +101,7 @@ DEFAULTS = {
     # check. The TF-Luna's field of view is about 2 degrees; widening this lets a neighbouring object answer
     # for the target.
     "cross_beam_halfwidth_deg": 2.0,
-    # ---- 2.4" ILI9341 display on the Pico (firmware 3.0 and later) ----
+    # ---- 2.4" ILI9341 display on the Pico (firmware 3.0 and later; 3.1 is landscape) ----
     # The Pico has no LiDAR of its own, so the radar page can only show real points if the app sends them.
     # Each frame is one nearest range per angular sector; the link is 115200 baud and already carries the
     # sensor stream, so the rate and the sector count are deliberately modest. 0 Hz stops the radar feed.
@@ -114,6 +114,10 @@ DEFAULTS = {
     # sensors and both lamps kept working while it was drawing. What they did NOT check: that the on-screen
     # distances track the sensors, and the radar page, which had no host data because the LiDAR was
     # disconnected and the installed app was still 1.2.0. Set False if the panel is ever changed.
+    # THAT RUN WAS PORTRAIT. The researcher rotated the panel on 2026-12-02 and firmware 3.1 is landscape,
+    # 320x240 with MADCTL 0xA8, with every page and the opening screen laid out again. This flag still
+    # records what 3.0 proved - that the panel lights and draws on these pins - and nothing about the 3.1
+    # layout, which nobody has seen yet; display_state() lists that separately as not verified.
     "lcd_verified": True,
     # ---- browser and mobile access (Phases 13 and 14) ----
     # OFF by default, and that is deliberate: until the researcher turns it on, the server binds 127.0.0.1

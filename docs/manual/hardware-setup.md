@@ -75,7 +75,11 @@ transistor or a logic-level MOSFET per channel rather than driving the lamp from
 
 ## The 2.4-inch ILI9341 LCD
 
-240 × 320, SPI1 at 40 MHz, `MADCTL (0x36) = 0x08` for portrait and BGR.
+320 × 240 **landscape**, SPI1 at 40 MHz, `MADCTL (0x36) = 0xA8` for landscape and BGR.
+
+The panel was portrait (240 × 320, `MADCTL = 0x08`) on the bench and in firmware 3.0. The researcher rotated
+it on the real unit on 2026-12-02, so firmware **3.1** is landscape and every page was laid out again for
+the wider screen. No pin and no bus setting changed with the rotation.
 
 | LCD signal | Pico pin | Notes |
 |---|---|---|
