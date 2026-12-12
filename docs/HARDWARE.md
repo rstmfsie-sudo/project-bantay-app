@@ -239,13 +239,21 @@ set a channel to TESTED**, and the app reports the indicators as verified only w
 successfully. That run establishes the controller (ILI9341), the pin-out below, SPI1 at 40 MHz and the
 initialization sequence.
 
-**The orientation deliberately diverges from that bench run.** The bench script and firmware 3.0 drove the
-panel **portrait**, 240 × 320 with MADCTL (`0x36`) `= 0x08`. The researcher rotated it on the real unit on
-**2026-12-02**, so firmware **3.1** is **landscape**, 320 × 240 with **`MADCTL = 0xA8`** (`MY | MV | BGR`).
-Only the MADCTL byte and the two extents changed; **no pin and no bus setting did**. Three tests pin that
-split apart: the pins and the speed must still equal the bench script, the firmware must be landscape, and
-the bench script's own portrait values must still be recorded in the firmware so the change stays visible.
-The bench script itself is a record of what was run and is never edited.
+**The MADCTL byte deliberately diverges from that bench run, in two ways.** The bench script and firmware
+3.0 drove the panel **portrait**, 240 × 320 with MADCTL (`0x36`) `= 0x08`. The researcher rotated it on the
+real unit on **2026-12-02**, so firmware **3.1** is **landscape**, 320 × 240.
+
+**The colour order was also wrong, and was corrected on 2026-12-12.** Both `0x08` and 3.1's first `0xA8`
+set bit 3, the BGR bit. This glass is **RGB-wired**, so that bit traded red and blue in everything the
+firmware drew. A three-colour test on the real panel
+(`firmware/bench/lcd_colour_check.py`) gave blue-green-red at `0xA8` and red-green-blue at `0xA0`, so the
+firmware now sends **`MADCTL = 0xA0`** (`MY | MV`, BGR clear). Green is symmetric under a red/blue swap,
+which is why the 2026-11-29 bench run was recorded as showing correct colours when it was not.
+
+Only the MADCTL byte and the two extents changed; **no pin and no bus setting did**. Four tests pin the
+split apart: the pins and the speed must still equal the bench script, the firmware must be landscape, it
+must be RGB, and the bench script's own portrait BGR values must still be recorded in the firmware so the
+change stays visible. The bench script itself is a record of what was run and is never edited.
 
 **Bench test of the combined firmware 3.0 — PASSED 2026-11-29.** The researcher uploaded 3.0 and observed
 the panel lit with upright, legible text and correct colours, the four pages rotating on their own, and all

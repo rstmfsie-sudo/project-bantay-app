@@ -473,12 +473,19 @@ class Engine:
             "controller": "ILI9341",
             "name": "2.4 inch LCD",
             "size": "320x240, 2.4 inch, landscape",
-            "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0xA8 (landscape, BGR)" % 40.0,
+            "bus": "SPI1 at %.0f MHz, MADCTL 0x36 = 0xA0 (landscape, RGB)" % 40.0,
             # The researcher rotated the panel on the real unit on 2026-12-02. The bench run and firmware
             # 3.0 were portrait, 240x320 with MADCTL 0x08. No pin and no bus setting changed with it.
             "orientation_changed": ("Rotated to landscape in firmware 3.1 on 2026-12-02. The bench run and "
                                     "firmware 3.0 were portrait, 240x320 with MADCTL 0x08. Only the MADCTL "
                                     "byte and the two extents changed; no pin and no bus setting did."),
+            # 2026-12-12: measured on the real panel, not inferred.
+            "colour_order_corrected": ("The BGR bit was wrong. 3.1 first shipped MADCTL 0xA8 and the bench "
+                                       "ran 0x08; both set bit 3, and this glass is RGB-wired, so red and "
+                                       "blue were traded in everything drawn. A three-colour test on the "
+                                       "panel on 2026-12-12 gave blue-green-red at 0xA8 and red-green-blue "
+                                       "at 0xA0, so the firmware now sends 0xA0. Green is symmetric under "
+                                       "that swap, which is why nobody caught it on 2026-11-29."),
             "pins": {"SCK": "GP10 (pin 14)", "MOSI": "GP11 (pin 15)", "RST": "GP12 (pin 16)",
                      "DC": "GP13 (pin 17)", "CS": "GP14 (pin 19)", "LED": "GP15 (pin 20)",
                      "VCC": "3V3(OUT) pin 36", "GND": "pin 18"},
@@ -499,18 +506,22 @@ class Engine:
             "sent": {k: {"lines": v[0], "last_t": v[1]} for k, v in self.rf.status.sent.items()},
             "bench_verified": ("The pins, the 40 MHz speed and the init sequence come from "
                                "firmware/bench/bantay_tft_lamp_test.py, which the researcher ran "
-                               "successfully on this display. The ORIENTATION deliberately no longer "
-                               "matches it: the bench script is portrait with MADCTL 0x08, and firmware "
-                               "3.1 is landscape with 0xA8, which the researcher set on the real unit."),
+                               "successfully on this display. The MADCTL byte deliberately no longer "
+                               "matches it, in two ways: the bench is portrait (0x08) and the firmware is "
+                               "landscape, and the bench set the BGR bit, which a colour test on "
+                               "2026-12-12 proved wrong for this glass. The firmware sends 0xA0."),
             # What was actually observed, and what was not. A physical test of part of the panel is not a
             # physical test of all of it.
             "verified": bool(cfg["lcd_verified"]),
             "verification": (
                 "PHYSICAL BENCH TEST PASSED 2026-11-29 on firmware 3.0: the panel lit with upright, "
-                "legible text and correct colours, the pages rotated on their own, and all three TF-Luna "
-                "sensors and both indicator lamps kept working while it was drawing. THAT RUN WAS THE "
-                "PORTRAIT LAYOUT. Firmware 3.1 rotates the panel to landscape and redraws all four pages "
-                "and the opening screen, and none of that has been seen on the panel yet."
+                "legible text, the pages rotated on their own, and all three TF-Luna sensors and both "
+                "indicator lamps kept working while it was drawing. THAT RUN WAS THE PORTRAIT LAYOUT, AND "
+                "ITS COLOURS WERE WRONG: it was recorded as showing correct colours, but it set the BGR "
+                "bit on RGB-wired glass, so red and blue were traded throughout. A colour test on "
+                "2026-12-12 found that and the firmware now sends MADCTL 0xA0. Firmware 3.1 also rotates "
+                "the panel to landscape and redraws all four pages and the opening screen, and none of "
+                "that has been seen on the panel yet."
                 if cfg["lcd_verified"] else
                 "PENDING: upload firmware/pico_rangefinders/main.py with Thonny and check that this card "
                 "reports firmware 3.1 and a drawing panel."),

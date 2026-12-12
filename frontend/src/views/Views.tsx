@@ -1052,11 +1052,13 @@ export function DisplayCard() {
       </div>
       <p className="muted" style={{ marginTop: 0, fontSize: 12.5 }}>
         320 × 240 landscape on SPI1, driven by the Pico. The pins, the 40 MHz speed and the initialisation
-        sequence are the ones that worked on the bench. The orientation is not: the bench run and firmware
-        3.0 were portrait with MADCTL 0x08, and firmware 3.1 is landscape with 0xA8, which the researcher
-        set on the real unit on 2 December 2026. Firmware 3.0 was seen drawing on this panel; the 3.1
-        landscape pages and the opening BANTAY mark have not been, so nothing here is proof of how they
-        look.
+        sequence are the ones that worked on the bench. The MADCTL byte is not, in two ways. The bench run
+        and firmware 3.0 were portrait with 0x08; the researcher rotated the panel on 2 December 2026. And
+        that byte set the BGR bit on RGB-wired glass, so red and blue were traded in everything drawn — the
+        bench run was recorded as showing correct colours and was not. A three-colour test on the panel on
+        12 December 2026 settled it, and the firmware now sends 0xA0. Firmware 3.0 was seen drawing here;
+        the 3.1 landscape pages and the opening BANTAY mark have not been, so nothing here is proof of how
+        they look.
       </p>
       <div className="kv" style={{ fontSize: 12 }}>
         <span>firmware needed</span>

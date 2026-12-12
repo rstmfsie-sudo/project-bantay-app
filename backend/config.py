@@ -110,14 +110,18 @@ DEFAULTS = {
     "lcd_radar_sectors": 36,       # 10 degrees per sector; the display says so, so nobody reads it as finer
     "lcd_page": -1,                # -1 = let the firmware rotate pages; 0 MAIN, 1 RADAR, 2 PROXIMITY, 3 STATUS
     # Recorded from the researcher's bench run of firmware 3.0 on 2026-11-29. What they observed: the panel
-    # lit with upright, legible text and correct colours, the pages rotated on their own, and all three
-    # sensors and both lamps kept working while it was drawing. What they did NOT check: that the on-screen
-    # distances track the sensors, and the radar page, which had no host data because the LiDAR was
-    # disconnected and the installed app was still 1.2.0. Set False if the panel is ever changed.
-    # THAT RUN WAS PORTRAIT. The researcher rotated the panel on 2026-12-02 and firmware 3.1 is landscape,
-    # 320x240 with MADCTL 0xA8, with every page and the opening screen laid out again. This flag still
-    # records what 3.0 proved - that the panel lights and draws on these pins - and nothing about the 3.1
-    # layout, which nobody has seen yet; display_state() lists that separately as not verified.
+    # lit with upright, legible text, the pages rotated on their own, and all three sensors and both lamps
+    # kept working while it was drawing. What they did NOT check: that the on-screen distances track the
+    # sensors, and the radar page, which had no host data because the LiDAR was disconnected and the
+    # installed app was still 1.2.0. Set False if the panel is ever changed.
+    # THAT RUN WAS PORTRAIT, AND ITS COLOURS WERE WRONG. It was recorded as showing correct colours; a
+    # three-colour test on 2026-12-12 proved otherwise. The bench's 0x08 and 3.1's first 0xA8 both set the
+    # BGR bit, and this glass is RGB-wired, so red and blue were traded in everything drawn. Green is
+    # symmetric under that swap, which is how it went unseen. The firmware now sends MADCTL 0xA0.
+    # The researcher also rotated the panel on 2026-12-02, so 3.1 is landscape, 320x240, with every page
+    # and the opening screen laid out again. This flag still records only what 3.0 proved - that the panel
+    # lights and draws on these pins - and nothing about the 3.1 layout, which nobody has seen yet;
+    # display_state() lists that separately as not verified.
     "lcd_verified": True,
     # ---- browser and mobile access (Phases 13 and 14) ----
     # OFF by default, and that is deliberate: until the researcher turns it on, the server binds 127.0.0.1

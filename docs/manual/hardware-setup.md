@@ -75,11 +75,15 @@ transistor or a logic-level MOSFET per channel rather than driving the lamp from
 
 ## The 2.4-inch ILI9341 LCD
 
-320 × 240 **landscape**, SPI1 at 40 MHz, `MADCTL (0x36) = 0xA8` for landscape and BGR.
+320 × 240 **landscape**, SPI1 at 40 MHz, `MADCTL (0x36) = 0xA0` for landscape and RGB.
 
 The panel was portrait (240 × 320, `MADCTL = 0x08`) on the bench and in firmware 3.0. The researcher rotated
 it on the real unit on 2026-12-02, so firmware **3.1** is landscape and every page was laid out again for
 the wider screen. No pin and no bus setting changed with the rotation.
+
+The colour order changed too. `0x08` and 3.1's first byte `0xA8` both set the BGR bit, and this panel's
+glass is RGB-wired, so red and blue came out swapped. A colour test on 2026-12-12 confirmed it, and the
+firmware now clears that bit. If red ever appears as blue again, this is the byte to check.
 
 | LCD signal | Pico pin | Notes |
 |---|---|---|

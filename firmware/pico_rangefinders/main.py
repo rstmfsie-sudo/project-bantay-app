@@ -27,9 +27,9 @@
 #   CS GP14 (pin 19)    LED/backlight GP15 (pin 20, HIGH = on)   VCC 3V3(OUT) pin 36   GND pin 18
 #   MISO/SDO is NOT connected. The touch pins (T_CLK, T_CS, T_DIN, T_DO, T_IRQ) are NOT connected, so
 #   this firmware offers no touch controls; pages rotate on a timer and the app may select one.
-#   SPI1 at 40 MHz, MADCTL (0x36) = 0xA8: LANDSCAPE, BGR (MY | MV | BGR).
+#   SPI1 at 40 MHz, MADCTL (0x36) = 0xA0: LANDSCAPE, RGB (MY | MV, BGR bit CLEAR).
 #   ORIENTATION CHANGED IN 3.1, ON 2026-12-02. The bench script and firmware 3.0 ran the panel PORTRAIT,
-#   240x320 with MADCTL 0x08. The researcher rotated it on the real unit, so 3.1 is 320x240 with 0xA8 and
+#   240x320 with MADCTL 0x08. The researcher rotated it on the real unit, so 3.1 is 320x240 with 0xA0 and
 #   every page, the radar dial and the opening screen are laid out again for that shape. NO PIN AND NO BUS
 #   SETTING CHANGED; the MADCTL byte and the two extents are the only departures from the bench reference,
 #   and tests pin each of them separately so the divergence stays deliberate rather than accidental.
@@ -108,14 +108,23 @@ BOOT_MS = 10000
 DANGER_CM, WARNING_CM, CAUTION_CM = 50, 100, 200
 # ---- 2.4 inch ILI9341 display (pins and bus settings from firmware/bench/bantay_tft_lamp_test.py) ----
 # ORIENTATION CHANGED ON 2026-12-02 (firmware 3.1). The bench script ran the panel PORTRAIT: 240x320 with
-# MADCTL 0x08. The researcher rotated it to LANDSCAPE on the real unit - 320x240 with MADCTL 0xA8 (MY | MV |
-# BGR) - and every page, the radar geometry and the opening screen below are laid out for that. The PINS and
-# the 40 MHz bus are untouched and still match the bench script; only the MADCTL byte and the two extents
-# differ from it, and a test pins each of those three facts separately so the divergence stays deliberate.
+# MADCTL 0x08. The researcher rotated it to LANDSCAPE on the real unit - 320x240 - and every page, the radar
+# geometry and the opening screen below are laid out for that.
+#
+# COLOUR ORDER CORRECTED ON 2026-12-12. 3.1 first shipped MADCTL 0xA8, which sets the BGR bit, and that is
+# what the bench script's 0x08 set too. THE GLASS IS RGB-WIRED, so that bit traded red and blue on every
+# colour this firmware draws. A three-colour test on the real panel (firmware/bench/lcd_colour_check.py)
+# showed 0xA8 giving blue-green-red and 0xA0 giving red-green-blue, so the BGR bit is now CLEAR. Green is
+# symmetric under that swap, which is how the fault survived the 2026-11-29 bench run: the colours were
+# called correct, and red and blue were reversed the whole time.
+#
+# The PINS and the 40 MHz bus are untouched and still match the bench script; only the MADCTL byte and the
+# two extents differ from it, and a test pins each of those facts separately so the divergence stays
+# deliberate rather than accidental.
 TFT_W, TFT_H = 320, 240
 TFT_SPI_HZ = 40000000           # the speed the bench run used successfully; diagnose before lowering it
-TFT_MADCTL = 0xA8               # landscape, BGR (MY | MV | BGR): the researcher's confirmed rotation
-TFT_BENCH_MADCTL = 0x08         # what the bench script used, portrait; kept here so the change is visible
+TFT_MADCTL = 0xA0               # landscape, RGB (MY | MV): rotation 2026-12-02, colour order 2026-12-12
+TFT_BENCH_MADCTL = 0x08         # what the bench ran: portrait AND BGR. Both differ now; kept to show it
 TFT_SCK, TFT_MOSI, TFT_RST, TFT_DC, TFT_CS, TFT_BL = 10, 11, 12, 13, 14, 15
 LCD_PERIOD_MS = 200             # at most 5 redraws a second, and only of the fields that changed
 LCD_ROTATE_MS = 6000            # automatic page rotation; there is no touchscreen to change pages with
@@ -345,7 +354,12 @@ def parse_test_command(body):
 # main(). That is what lets the four pages be tested on a PC without a display attached.
 
 def rgb565(r, g, b):
-    """16-bit colour. BGR order is handled by the panel's MADCTL byte, not here."""
+    """16-bit colour, RED in the top 5 bits.
+
+    The panel is RGB-wired, so TFT_MADCTL leaves the BGR bit clear and this packing reaches the glass
+    unswapped. Setting that bit again would trade red and blue in every colour below without touching
+    green, which is exactly how the fault of 2026-11-29 to 2026-12-12 went unnoticed.
+    """
     return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
 
 
@@ -961,7 +975,7 @@ def main():
             self.cmd(0x11)                  # sleep out
             time.sleep_ms(120)
             self.cmd(0x3A, [0x55])          # 16-bit colour
-            self.cmd(0x36, [TFT_MADCTL])    # portrait, BGR
+            self.cmd(0x36, [TFT_MADCTL])    # landscape, RGB
             self.cmd(0x29)                  # display on
             time.sleep_ms(20)
             self.fill(0, 0, TFT_W, TFT_H, C_BLACK)

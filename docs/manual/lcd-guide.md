@@ -84,9 +84,13 @@ only changed fields are written, so refreshing cannot cost a reading.
 
 ## What has and has not been verified
 
-**Verified on 2026-11-29**, on firmware 3.0: the panel lit with upright, legible text and correct colours,
-the pages rotated on their own, and all three sensors and both lamps kept working while it drew. That proves
-the panel works on these pins.
+**Verified on 2026-11-29**, on firmware 3.0: the panel lit with upright, legible text, the pages rotated on
+their own, and all three sensors and both lamps kept working while it drew. That proves the panel works on
+these pins.
+
+**That run's colours were wrong, and were recorded as correct.** It set the BGR bit on RGB-wired glass, so
+red and blue were traded in everything drawn. Green is symmetric under that swap, so the screen looked
+plausible. A three-colour test on 2026-12-12 found it and the firmware now sends `MADCTL = 0xA0`.
 
 **Not verified:** that run was the **portrait** layout. Nobody has yet seen the 3.1 landscape pages or the
 opening mark on the panel. Every field is proved by test to fit inside 320 × 240 and the layout was checked

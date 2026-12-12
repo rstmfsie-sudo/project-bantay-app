@@ -34,10 +34,14 @@ Read, not executed. Four details in it are load-bearing and must survive integra
    RESET and GP8 is UART1 TX. This is the same reason the brief requires SPI1 to be initialised before UART1.
 3. Init sequence: `0x01` software reset, `0x11` sleep out, `0x3A = 0x55` for 16-bit colour, `0x36` for the
    orientation, `0x29` display on, then `bl(1)` for the backlight. The bench script sends `0x36 = 0x08`
-   (portrait, BGR) and firmware 3.0 reproduced it. **Firmware 3.1 sends `0x36 = 0xA8`** (landscape, BGR):
-   the researcher rotated the panel on the real unit on 2026-12-02, so the firmware is 320 × 240 and every
-   page is laid out for that. This is the only load-bearing detail that deliberately departs from the bench
-   script; the sequence, the pins and the 40 MHz bus are unchanged.
+   (portrait, BGR) and firmware 3.0 reproduced it. **Firmware 3.1 sends `0x36 = 0xA0`** (landscape, RGB),
+   which departs from the bench script in two ways. The researcher rotated the panel on the real unit on
+   2026-12-02, so the firmware is 320 × 240 and every page is laid out for that. And on 2026-12-12 a
+   three-colour test on the panel showed the bench's **BGR bit was wrong for this glass**: it gave
+   blue-green-red, while clearing the bit gave red-green-blue. Red and blue had been traded in everything
+   drawn since the bench run, hidden because green is symmetric under that swap. The MADCTL byte is the
+   only load-bearing detail that departs from the bench script; the sequence, the pins and the 40 MHz bus
+   are unchanged.
 4. Lamp pins use `Pin(n, Pin.OUT, value=0, drive=Pin.DRIVE_3)` inside a `try`, falling back to a plain output.
    `DRIVE_3` selects the RP2040's 12 mA drive *setting*. It does not measure what the lamp draws.
 

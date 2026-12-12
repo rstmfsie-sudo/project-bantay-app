@@ -100,10 +100,16 @@ Only then report the change as done.
 - Display pins, 40 MHz and the init sequence are reproduced from the bench script and asserted by tests.
   **Never reorder the display setup**: `SPI(1, ...)` before UART1 (SPI1 RX can take GP8 = UART1 TX, the
   LEFT sensor) and the control pins after `SPI(1, ...)` (SPI1 default RX is GP12 = RESET).
-- **Pico firmware 3.1 (2026-12-02) is LANDSCAPE.** The researcher rotated the panel on the real unit, so the
-  firmware is `TFT_W, TFT_H = 320, 240` with `TFT_MADCTL = 0xA8`, against the bench script's portrait
-  240x320 / `0x08`. Only those two settings diverge; no pin and no bus setting changed, `TFT_BENCH_MADCTL`
-  records the old byte, and three tests keep the split visible. The bench script is a record of what was
+- **Pico firmware 3.1 (2026-12-02) is LANDSCAPE, and RGB since 2026-12-12.** The researcher rotated the
+  panel on the real unit, so the firmware is `TFT_W, TFT_H = 320, 240`, against the bench script's portrait
+  240x320 / `0x08`. `TFT_MADCTL` is **`0xA0`**, not the `0xA8` 3.1 first shipped: both `0x08` and `0xA8`
+  set the BGR bit, **this glass is RGB-wired**, and that bit traded red and blue in everything drawn. A
+  three-colour test on the panel (`firmware/bench/lcd_colour_check.py`) gave blue-green-red at `0xA8` and
+  red-green-blue at `0xA0`. Green is symmetric under that swap, which is why the 2026-11-29 bench run was
+  recorded as showing "correct colours" when it was not - **that claim is withdrawn**; the run still proves
+  the panel lights, draws and keeps the sensors alive. Only the MADCTL byte and the two extents diverge
+  from the bench; no pin and no bus setting changed, `TFT_BENCH_MADCTL` records the old byte, and four
+  tests keep the split visible. The bench script is a record of what was
   physically run and is **never edited**. 3.1 also draws the BANTAY mark on the opening screen
   (`logo_rects()`, geometry from `frontend/public/logo.svg`'s 256-unit viewBox) and relaid all four pages
   with a title strip, cyan accents and a level bar per sensor. `page_chrome()` is decoration drawn once per
@@ -114,8 +120,9 @@ Only then report the change as done.
   and `$RAD`. The Pico computes warnings from its own TF-Luna readings so they survive the PC being unplugged.
 - The Pico has no LiDAR. Its radar page draws only `$RAD` sectors the app sends (36 sectors, 10°, 2 Hz) and
   says NO HOST DATA when none is fresh. A sector with no return is 0 and nothing is drawn there.
-- **Firmware 3.0 passed a physical bench test on 2026-11-29**: the panel lit with upright text and correct
-  colours, the pages rotated, and all three sensors and both lamps kept working while it drew. The app saw
+- **Firmware 3.0 passed a physical bench test on 2026-11-29**: the panel lit with upright text, the pages
+  rotated, and all three sensors and both lamps kept working while it drew. Its colours were NOT correct,
+  though they were recorded as such; see the MADCTL note above. The app saw
   firmware 3.0, 8074 good lines against 165 bad, and all three sensors `OK` - including the LEFT sensor on
   GP8/9, which proves the SPI1-before-UART1 order does not steal it. `lcd_verified` is True because of that
   run. Still NOT verified: the on-screen distances tracking the sensors, the radar page with live data, and

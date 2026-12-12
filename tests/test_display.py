@@ -5,11 +5,14 @@ functions beside it. The pins, the 40 MHz speed and the init sequence are checke
 `firmware/bench/bantay_tft_lamp_test.py`, the bench script the researcher ran successfully, so that an
 integration can be shown not to have drifted from the hardware that actually worked.
 
-**THE ORIENTATION DELIBERATELY DIVERGES FROM THE BENCH SCRIPT.** The bench run and firmware 3.0 were
-PORTRAIT, 240x320 with MADCTL 0x08. The researcher rotated the panel on the real unit on 2026-12-02, so
-firmware 3.1 is LANDSCAPE, 320x240 with MADCTL 0xA8. Three tests below pin that: the pins and the bus speed
-must still equal the bench script, the firmware must be landscape, and the bench script's own portrait
-values must still be recorded in the firmware, so the change stays visible instead of silently drifting.
+**THE ORIENTATION AND THE COLOUR ORDER DELIBERATELY DIVERGE FROM THE BENCH SCRIPT.** The bench run and
+firmware 3.0 were PORTRAIT, 240x320 with MADCTL 0x08. The researcher rotated the panel on the real unit on
+2026-12-02, so firmware 3.1 is LANDSCAPE, 320x240. On 2026-12-12 a three-colour test on the panel showed
+that the BGR bit those 0x08 and 0xA8 bytes both set was WRONG for this glass - it traded red and blue on
+everything drawn - so the firmware now sends 0xA0, with that bit clear. Four tests below pin all of it: the
+pins and the bus speed must still equal the bench script, the firmware must be landscape, it must be RGB,
+and the bench script's own portrait BGR values must still be recorded, so the change stays visible instead
+of silently drifting.
 
 **THE 3.1 LANDSCAPE LAYOUT HAS NOT BEEN SEEN ON THE PANEL.** Firmware 3.0 passed a physical bench test on
 2026-11-29, but that was the portrait layout. Nothing in this file is evidence that the landscape pages or
@@ -69,16 +72,33 @@ def test_the_bus_speed_matches_the_bench_script(fw, bench):
 
 
 def test_the_firmware_is_landscape_as_the_researcher_rotated_it(fw):
-    """2026-12-02: the panel was rotated on the real unit, so 3.1 is 320x240 with MADCTL 0xA8."""
-    assert fw.TFT_MADCTL == 0xA8, "MY | MV | BGR = landscape"
+    """2026-12-02: the panel was rotated on the real unit, so 3.1 is 320x240."""
+    assert fw.TFT_MADCTL == 0xA0, "MY | MV = landscape, BGR bit clear"
     assert fw.TFT_MADCTL & 0x20, "MV must be set, or the controller is not in a landscape mode at all"
-    assert fw.TFT_MADCTL & 0x08, "BGR, as on the bench"
     assert (fw.TFT_W, fw.TFT_H) == (320, 240)
     assert fw.TFT_W > fw.TFT_H, "landscape means the wider extent is the width"
 
 
+def test_the_panel_is_driven_rgb_because_the_glass_is_rgb_wired(fw):
+    """2026-12-12, measured on the real panel with firmware/bench/lcd_colour_check.py.
+
+    rgb565() packs RED into the top 5 bits. With MADCTL bit 3 set the controller reads those bits as
+    BLUE, so every colour the firmware draws came out with red and blue traded. The panel showed
+    blue-green-red at 0xA8 and red-green-blue at 0xA0. Green is symmetric under that swap, which is why
+    the 2026-11-29 bench run was recorded as showing correct colours when it was not.
+    """
+    assert not fw.TFT_MADCTL & 0x08, "BGR bit must stay CLEAR: this glass is RGB-wired"
+    assert fw.rgb565(255, 0, 0) == 0xF800, "red belongs in the top 5 bits"
+    assert fw.rgb565(0, 0, 255) == 0x001F, "blue belongs in the bottom 5"
+    assert fw.TFT_BENCH_MADCTL & 0x08, "the bench byte DID set BGR; that is the error being recorded"
+
+
 def test_the_portrait_values_the_bench_proved_are_still_recorded(fw, bench):
-    """The divergence from the bench script must stay visible, not quietly disappear."""
+    """The divergence from the bench script must stay visible, not quietly disappear.
+
+    The bench byte differs from the firmware's in TWO ways now, rotation and colour order, and the script
+    is never edited: it is the record of what physically ran, mistaken colours included.
+    """
     assert fw.TFT_BENCH_MADCTL == 0x08 and "cmd(0x36, [0x08])" in bench
     assert "W, H = 240, 320" in bench, "the bench script itself is a record and is never edited"
     assert (fw.TFT_H, fw.TFT_W) == (240, 320), "landscape is the portrait pair swapped, not a new panel"

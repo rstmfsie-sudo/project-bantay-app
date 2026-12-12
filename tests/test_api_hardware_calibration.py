@@ -419,7 +419,7 @@ def test_the_display_endpoint_is_honest_that_the_orientation_left_the_bench_scri
     """The researcher rotated the panel on 2026-12-02; the bench run it is compared against was portrait."""
     d = cl.get("/api/display").json()
     assert "320x240" in d["size"] and "landscape" in d["size"]
-    assert "0xA8" in d["bus"] and "40 MHz" in d["bus"]
+    assert "0xA0" in d["bus"] and "40 MHz" in d["bus"]
     assert "0x08" in d["orientation_changed"] and "2026-12-02" in d["orientation_changed"]
     assert "no pin and no bus setting did" in d["orientation_changed"]
     assert "0x08" in d["bench_verified"], "the card must still name what the bench actually proved"
