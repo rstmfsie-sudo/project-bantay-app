@@ -143,6 +143,12 @@ The app shows them as three sensors on one shared link, with each sensor's own f
 Two three-colour 22 mm metal indicator lamps, rated 3–6 V, soldered to the Pico on 2026-11-28 by the
 researcher.
 
+**THE LEFT YELLOW LAMP (GP1) DID NOT LIGHT ON 2026-12-12.** It lit on 2026-11-28, so either the lamp,
+its lead or the GP1 pin has failed since. NOT diagnosed: nobody has yet checked whether GP1 still
+drives, whether the lead is seated, or whether the lamp itself is dead. Until it is found, treat the
+left side as having no CAUTION indication on the lamp: the level still reaches the display, the GP18
+LED, the app and the sound.
+
 **PHYSICAL TEST, 2026-11-28: all six channels lit.** The researcher drove each pin directly from Thonny
 (`Pin(0|1|2|3|6|7, Pin.OUT).value(1)`), one colour at a time and then both lamps together, and every channel
 lit. All six are therefore recorded as TESTED and the outputs are enabled in the app and in firmware v2.2.
@@ -156,7 +162,7 @@ pin driven above its recommendation can work for a while and then degrade.
 | Lamp | Colour | GPIO | Physical pin | Status |
 |---|---|---|---|---|
 | Left | RED | GP0 | 1 | TESTED (lit 2026-11-28, current not measured) |
-| Left | YELLOW | GP1 | 2 | TESTED (lit 2026-11-28, current not measured) |
+| Left | YELLOW | GP1 | 2 | **DID NOT LIGHT 2026-12-12** (lit 2026-11-28; current never measured) |
 | Left | GREEN | GP2 | 4 | TESTED (lit 2026-11-28, current not measured) |
 | Left | GROUND | GND | 3 | SOLDERED |
 | Right | RED | GP3 | 5 | TESTED (lit 2026-11-28, current not measured) |

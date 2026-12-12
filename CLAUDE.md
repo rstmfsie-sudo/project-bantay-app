@@ -27,6 +27,14 @@ Only then report the change as done.
 
 ## Hardware facts (verified on the user's unit)
 - YDLIDAR T-mini Plus, model code 151, firmware 1.1, CP2102 adapter on COM6, ~6 Hz.
+  **Power moved off the Pico on 2026-12-12**: red now takes 5 V from an **HW-131** supply module, and black
+  goes to **Pico GND pin 38** so the two share a ground. The scan DATA still reaches the PC through the
+  CP2102 adapter, so the app is unchanged - `port` is `"auto"` and finds it. The firmware has no LiDAR
+  code and needs none.
+  **Yellow is on GP20 and green on GP21, and nothing in the firmware drives or reads them.** GP20 is the
+  status LED, configured `Pin(20, Pin.OUT)`. If yellow is the LiDAR's TX it is an output too, and two
+  outputs on one pin can damage the RP2040. **Pull yellow and green off GP20/GP21** unless a later
+  decision gives them a purpose; the LiDAR does not need them to work over the CP2102.
 - Mounting rotation: `angle_offset_deg = 90` makes the sensor's front point up on screen (user-confirmed fix).
 
 - A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware from `firmware/pico_rangefinders/main.py`.
@@ -50,7 +58,9 @@ Only then report the change as done.
   reads 2.2. The original program is in
   firmware/pico_backup/. Do not change the wiring.
 - Two **22 mm metal indicator lamps** (3-6 V) are soldered: left RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin
-  3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **All six channels were lit on 2026-11-28** by
+  3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **LEFT YELLOW (GP1) DID NOT LIGHT ON
+  2026-12-12** and is undiagnosed: lamp, lead or pin, nobody has checked which.
+  **All six channels were lit on 2026-11-28** by
   the user driving the pins directly from Thonny, individually and both lamps together, so all six are
   recorded TESTED and the outputs are enabled in the app (`ind_outputs_enabled`) and firmware v2.2
   (`OUTPUTS_ENABLED = True`). **The lamp current was never measured**, so `ind_electrical_verified` stays
