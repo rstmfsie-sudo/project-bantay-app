@@ -61,6 +61,30 @@ are dropped on logout **and on a password change** — changing a password signs
 Under 820 px the sidebar becomes a strip of icons above the content, the big numbers grow rather than shrink,
 wide tables scroll sideways, and inputs use a 16 px font so iOS does not zoom when you tap them.
 
+## Putting it on an Android home screen
+
+The app carries a web manifest and its own PNG icons, so Android can keep it beside your other apps instead
+of as a bookmark buried in a browser.
+
+1. Turn on local network access and restart the app, as above.
+2. On the phone, open Chrome and go to the address the Hardware tab shows, such as
+   `http://192.168.1.23:8765`.
+3. Sign in once. The session cookie keeps you signed in on that phone.
+4. Chrome menu (three dots) → **Add to Home screen**. The BANTAY arch and the name come from
+   `frontend/public/manifest.webmanifest`.
+
+**This is not an APK and it is not on the Play Store.** There is nothing to download and install in the
+usual sense; the icon is a launcher for a page this computer serves.
+
+**It will probably not open without the browser's address bar.** A true standalone install needs a secure
+origin, and `http://` on a LAN is not one. On plain HTTP Chrome gives a shortcut that opens in a browser
+tab. Everything works; it just does not look like a separate app. Getting the standalone window would mean
+HTTPS with a certificate your phone trusts, which this project does not set up.
+
+**The computer must be awake and running the app, with the LiDAR and the Pico plugged into it.** There is no
+offline mode and no Android build of the sensing code. The phone shows what the PC measures, and shows
+nothing when the PC is off.
+
 ## A disconnected phone breaks nothing
 
 Sensor acquisition, hardware monitoring, the lamps, the LCD, the audible warning and the desktop app all

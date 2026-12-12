@@ -2,8 +2,17 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <!-- No viewport-fit=cover: nothing here reads safe-area insets, so the browser must keep the page
+         clear of a phone's notch and gesture bar. user-scalable is left alone on purpose - pinch-zoom is
+         an accessibility feature and this dashboard is dense. -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="/logo.svg" type="image/svg+xml" />
+    <!-- Android home screen. Over plain HTTP Chrome will not offer a true standalone install (not a
+         secure origin), but "Add to Home screen" still takes the name and icon from here. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
+    <meta name="theme-color" content="#1A1917" />
+    <meta name="mobile-web-app-capable" content="yes" />
     <title>PROJECT B.A.N.T.A.Y.</title>
   </head>
   <body>
