@@ -31,25 +31,20 @@ Only then report the change as done.
   goes to **Pico GND pin 38** so the two share a ground. The scan DATA still reaches the PC through the
   CP2102 adapter, so the app is unchanged - `port` is `"auto"` and finds it. The firmware has no LiDAR
   code and needs none.
-  **Yellow is on GP20 and green on GP21, and nothing in the firmware drives or reads them.** GP20 is the
-  status LED, configured `Pin(20, Pin.OUT)`. Yellow is the LiDAR's RX, an input, so the earlier warning
-  about two outputs clashing on GP20 was wrong and is withdrawn.
-  **GP20/GP21 CANNOT CARRY THE LIDAR AT ALL, and this is settled.** They are UART1's alternate mapping -
-  the same peripheral as the RIGHT TF-Luna on GP8/GP9 - so only one of the two can ever have it. The
-  directions are fixed in silicon as well: for UART1, GP20 is TX-only and GP21 is RX-only, which is why
-  `UART(1, tx=Pin(21))` raises `ValueError: bad TX pin`. Swapping yellow and green in software is not
-  possible; only the jumpers can move.
-  **What GP21 actually carries (measured 2026-12-13).** `firmware/bench/lidar_baud_scan.py` swept four
-  rates. At 115200 the bytes repeated with period 9: `59 59 00 00 23 00 18 0E FB`. That is a TF-Luna
-  frame, not a YDLIDAR one (`AA 55`, 230400, ~22000 B/s), and its checksum verifies
-  (`0x59+0x59+0x00+0x00+0x23+0x00+0x18+0x0E = 0xFB`). 911 B/s over 9 bytes is 101 frames/s, the TF-Luna's
-  default 100 Hz. A 20 s decode run was **completely frozen** - `dist 0`, `amp 35` (below the validity
-  floor of 100), temp 195.0 C, which no TF-Luna can read - and waving a hand at the sensors changed
-  nothing. So GP21 is fed by something TF-Luna-shaped that is not ranging, and the LiDAR's TX has never
-  been on GP21. The earlier 1983 bytes with 0 `AA 55` from `lidar_doctor.py` are the same stream.
-  **The LiDAR's working path is the CP2102 adapter straight to the PC**, which is what `port: "auto"`
-  finds. Moving its data onto the Pico threw that away and bought nothing. Put it back on the CP2102;
-  keep red on the HW-131 and black on Pico GND pin 38 so the grounds stay common.
+  **Yellow (the LiDAR's RX) is on GP20 and green (its TX) on GP21, and firmware 3.2 drives them.** Yellow
+  is an input, so the earlier warning about two outputs clashing on GP20 was wrong and is withdrawn.
+  GP20 WAS the status LED; 3.2 gives the pin to UART1's TX and drops the LED. See the 3.2 entry below.
+  **GP20/GP21 is UART1's alternate mapping**, the same peripheral as the right TF-Luna on GP8/GP9, so
+  only one of the two can hold it - which is why 3.2 moved that sensor to PIO. The directions are fixed
+  in silicon: GP20 is TX-only and GP21 is RX-only, so `UART(1, tx=Pin(21))` raises
+  `ValueError: bad TX pin` and yellow and green cannot be swapped in software, only at the jumpers.
+  **A whole day was lost to a dead rail, and the record is kept so it is not repeated.** Several earlier
+  entries here claimed GP20/GP21 "cannot carry the LiDAR at all", that green was open, and that GP21 was
+  fed by a stray TF-Luna. **All of that is withdrawn.** The wiring was correct throughout. What actually
+  happened: the three TF-Lunas take their 5 V from the HW-131 rail, that rail lost its input when the
+  overheating 12 V adapter was pulled, and the sensors went silent together - which read as a broken
+  sensor, a broken wire and a broken PIO program in turn. The lesson: **when several independent things
+  fail at once, check the shared rail before testing any of them.**
   The installed config held `port: "COM5"` - the Pico - so the LiDAR thread fought the rangefinder
   thread with `PermissionError(13)` every two seconds. Reset to `"auto"` on 2026-12-13
   (`config.json.bak-2026-12-13`), and `LidarDriver.pick_port` now **refuses** a configured port whose
@@ -94,7 +89,12 @@ Only then report the change as done.
   firmware/pico_backup/. Do not change the wiring.
 - Two **22 mm metal indicator lamps** (3-6 V) are soldered: left RED GP0 / YELLOW GP1 / GREEN GP2 (ground pin
   3), right RED GP3 / YELLOW GP6 / GREEN GP7 (ground pin 8). **LEFT YELLOW (GP1) DID NOT LIGHT ON
-  2026-12-12** and is undiagnosed: lamp, lead or pin, nobody has checked which.
+  2026-12-12** and is undiagnosed: lamp, lead or pin, nobody has checked which. On **2026-12-13 the left
+  lamp's GREEN (GP2) failed too**, came back, and went again. Two channels of one lamp failing together
+  point at what they share - most likely its **ground lead on pin 3** - rather than at two separate
+  faults; left RED (GP0) was never reported failing, which argues for the lead, not the pin. It tracked
+  the session's power changes, but the lamps run off Pico GPIO on USB power and NOT off the HW-131 rail,
+  so sag is the weaker explanation. Still unchecked. **Do not record the left lamp as working.**
   **All six channels were lit on 2026-11-28** by
   the user driving the pins directly from Thonny, individually and both lamps together, so all six are
   recorded TESTED and the outputs are enabled in the app (`ind_outputs_enabled`) and firmware v2.2
@@ -182,7 +182,11 @@ Only then report the change as done.
   **The Pico never parses the scan**; `backend/ydlidar.py` validates every checksum and splits
   revolutions, so there is one parser in the project and a test asserts the firmware holds no second one.
   `lidar_via_pico` is **False by default**, and a relayed scan is dropped before the pipeline unless it is
-  on, so nothing in the app changes until the researcher asks for it.
+  on, so nothing in the app changes until the researcher asks for it. **It was set to `true` in the
+  INSTALLED config on 2026-12-13** (`config.json.bak-2026-12-13b`); the repository default stays False
+  because the direct-USB adapter is still the supported architecture for anyone else. A config change
+  needs no rebuild and no restart - the engine reads it on every relayed scan - so the ONLY step left is
+  to **upload `firmware/pico_rangefinders/main.py` with Thonny** and check the Hardware tab reports 3.2.
   **NOBODY HAS RUN 3.2 ON THE PANEL OR SEEN THE APP RECEIVE A $LID LINE.** 3.1 is archived as
   `firmware/pico_backup/main_v3.1_2026-12-13.py`.
 - **The rear sensor no longer drives the side lamps.** `ind_rear_mode` defaults to `"off"` and `"off"` now

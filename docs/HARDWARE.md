@@ -80,6 +80,31 @@ old GP8 hazard is gone and only GP12 (RESET) remains.
 **NOT VERIFIED: nobody has run 3.2 on the Pico, seen the panel under it, or watched the app receive a
 `$LID` line.** 3.1 is archived as `firmware/pico_backup/main_v3.1_2026-12-13.py`.
 
+#### Turning it on
+
+`lidar_via_pico` was set to `true` in the INSTALLED config on 2026-12-13
+(`config.json.bak-2026-12-13b` holds the previous file). The repository default stays `False`, because
+the direct-USB adapter remains the supported architecture for anyone else. A config change needs no
+rebuild and no restart: the engine reads the setting on every relayed scan.
+
+So only one step is left, and it is a manual one: **upload `firmware/pico_rangefinders/main.py` to the
+Pico with Thonny** and confirm the Hardware tab reports firmware **3.2**. Until then the app reports the
+LiDAR as disconnected, with a message saying the scan is expected through the Pico - which is true.
+
+### Left lamp: green and yellow both intermittent (2026-12-13, UNDIAGNOSED)
+
+The left lamp's GREEN (GP2) and YELLOW (GP1) stopped, came back, and stopped again across the session's
+power changes. GP1 was already recorded as not lighting on 2026-12-12. Two candidates, neither checked:
+
+1. **A shared connection at the lamp**, most likely its ground lead (left lamp ground is pin 3). Two
+   channels of one lamp failing together points at what they share, not at two independent faults.
+2. **Supply sag.** It tracked the power changes. But the lamps are driven from Pico GPIO pins on USB
+   power, NOT from the HW-131 rail, so this is the weaker explanation of the two.
+
+RED (GP0) on the same lamp was not reported as failing, which argues for the lead rather than the pin.
+Nobody has swapped a lead or driven the pins directly from Thonny to tell these apart, so this stays
+open. Do not record the left lamp as working.
+
 Also fixed on 2026-12-13: the installed config held `port: "COM5"`, the Pico, so the LiDAR thread fought
 the rangefinder thread with `PermissionError(13)` every two seconds. It is back to `"auto"`
 (`config.json.bak-2026-12-13`), and `LidarDriver.pick_port` now refuses any configured port whose USB
