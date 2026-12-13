@@ -97,7 +97,7 @@
 # as somebody having looked at the screen. firmware/pico_backup/ keeps v2.2 and v2.1.
 # Install: close the BANTAY app, open Thonny, File > Save as > Raspberry Pi Pico > main.py, reset the Pico.
 
-FW_VERSION = "3.1"
+FW_VERSION = "3.2"
 FRAME_LEN = 9
 STALE_MS = 300
 PERIOD_MS = 50
@@ -166,7 +166,7 @@ CAL_MAX_POINTS = 6
 # and a test asserts it. See the WIRING note above for the cover test these follow.
 SENSORS = (
     (1, "TF-Luna Left", "L", "UART0", "GP17"),
-    (2, "TF-Luna Right", "R", "UART1", "GP9"),
+    (2, "TF-Luna Right", "R", "PIO0", "GP9"),
     (3, "TF-Luna Rear", "B", "I2C0", "GP4/GP5"),
 )
 POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"L": 1, "R": 2, "B": 3}
@@ -176,6 +176,31 @@ POS_ID = {p: i for i, _n, p, _if, _pins in SENSORS}      # {"L": 1, "R": 2, "B":
 # every one lit, individually and both lamps together. The lamp CURRENT was still not measured, so the
 # 12 mA-per-pin recommendation in the RP2040 datasheet remains unchecked; see docs/HARDWARE.md.
 OUTPUTS_ENABLED = True
+# ---- YDLIDAR T-mini Plus on UART1 (firmware 3.2, 2026-12-13) ----
+# Yellow (the LiDAR's RX) on GP20, green (its TX) on GP21. That is UART1's ONLY legal mapping: GP20 is
+# TX-only and GP21 is RX-only, so `UART(1, tx=Pin(21))` raises ValueError: bad TX pin and the two wires
+# cannot be swapped in software. Measured on the wire: 39311 bytes in 3 s, 329 packets, ZERO bad
+# checksums, 13104 B/s, which is 731 points per revolution at 6 Hz and T-mini Plus spec. Power comes from
+# the HW-131 5 V rail, never from a Pico pin: the motor pulls 300-400 mA.
+#
+# THIS COSTS GP20's STATUS LED. UART1 TX and Pin(20, Pin.OUT) cannot share the pin, so firmware 3.2 no
+# longer drives a status LED. The LED soldered to GP20 now flickers when a command goes out, which is
+# cosmetic. The LEFT (GP18) and RIGHT (GP19) LEDs and both 22 mm lamps are unaffected, and the display's
+# STATUS page still shows the overall level.
+#
+# IT ALSO FREES GP8. The old hazard was SPI1's default RX landing on GP8, which was UART1 TX for the
+# right sensor. GP8 is now unused, so only the GP12 (RESET) half of that hazard remains.
+LIDAR_ENABLED = True
+LIDAR_TX, LIDAR_RX, LIDAR_BAUD = 20, 21, 230400
+LIDAR_CMD_SCAN, LIDAR_CMD_STOP = b"\xa5\x60", b"\xa5\x65"
+LIDAR_CHUNK = 192               # bytes relayed per $LID line; base64 of 192 bytes is 256 characters
+LIDAR_MAX_PER_CYCLE = 4         # lines per main-loop pass, so the relay can never starve the TF-Lunas
+
+# ---- the RIGHT TF-Luna moved to a PIO software UART (firmware 3.2) ----
+# UART1 went to the LiDAR and the RP2040 has only two hardware UARTs, so the right sensor reads through
+# PIO instead. ITS PIN DID NOT CHANGE: still GP9. Measured 2026-12-13: 9045 bytes in 10 s, 1005 good
+# frames, 100/s, ZERO bad checksums. 9045 / 9 = 1005 exactly, so not one byte was dropped.
+PIO_SM_ID = 0
 LAMP_PINS = (("left_red", 0), ("left_yellow", 1), ("left_green", 2),
              ("right_red", 3), ("right_yellow", 6), ("right_green", 7))
 IND_BLINK_MS = {1: 500, 2: 0, 3: 100}       # yellow blinks, red steady, critical red rapid (0 = steady)
@@ -886,6 +911,8 @@ def main():
     import gc
     import sys
     import time
+    import rp2                                   # the right TF-Luna's software UART, firmware 3.2
+    from binascii import b2a_base64              # $LID payloads; see LidarRelay for why not raw binary
     from machine import I2C, Pin, SPI, UART
 
     class Tft:
@@ -1016,6 +1043,87 @@ def main():
             n = self.u.any()
             return self.u.read(n) if n else b""
 
+    # The standard 8N1 receiver from the MicroPython rp2 examples: wait for the start bit, sample 8 bits
+    # at 8 cycles each, then check the stop bit. freq = 8 * baud. in_shiftdir SHIFT_RIGHT leaves the byte
+    # in the top 8 bits of the ISR, hence the `>> 24` in read_all.
+    @rp2.asm_pio(in_shiftdir=rp2.PIO.SHIFT_RIGHT, fifo_join=rp2.PIO.JOIN_RX)
+    def _pio_uart_rx():
+        label("start")
+        wait(0, pin, 0)
+        set(x, 7)               [10]
+        label("bitloop")
+        in_(pins, 1)
+        jmp(x_dec, "bitloop")    [6]
+        jmp(pin, "good_stop")
+        irq(block, 4)                       # framing error: flag it and resynchronise
+        wait(1, pin, 0)
+        jmp("start")
+        label("good_stop")
+        push(block)
+
+    class PioUart:
+        """Receive-only software UART. The right TF-Luna only ever streams, so nothing is transmitted.
+
+        The FIFO is 8 bytes deep with JOIN_RX against machine.UART's 512, so it must be drained every
+        main-loop pass. At 115200 baud a byte lands every 87 us, so 8 bytes is about 700 us of slack. A
+        10 s bench run on 2026-12-13 lost nothing at all: 9045 bytes, 1005 frames, zero bad checksums.
+        """
+
+        def __init__(self, rx, baud=115200, sm_id=PIO_SM_ID):
+            p = Pin(rx, Pin.IN, Pin.PULL_UP)
+            self.sm = rp2.StateMachine(sm_id, _pio_uart_rx, freq=8 * baud, in_base=p, jmp_pin=p)
+            self.sm.active(1)
+
+        def read_all(self):
+            out = bytearray()
+            while self.sm.rx_fifo():
+                out.append(self.sm.get() >> 24)
+            return bytes(out)
+
+    class LidarRelay:
+        """The YDLIDAR on UART1, forwarded to the PC as base64 inside ordinary $LID lines.
+
+        BASE64, NOT RAW BINARY. This USB channel is newline-delimited ASCII, so a 0x0A inside a scan
+        packet would split a frame in half. Base64 costs 33% more bytes (13104 -> ~17500 B/s); a relay
+        benchmark on 2026-12-13 moved all 39301 bytes using 22% of the time, which covers it.
+
+        The Pico does not parse the scan. It checks nothing and interprets nothing: backend/ydlidar.py
+        validates every checksum and splits revolutions, so there is exactly one parser in the project.
+        """
+
+        def __init__(self):
+            self.u = UART(1, baudrate=LIDAR_BAUD, bits=8, parity=None, stop=1,
+                          tx=Pin(LIDAR_TX), rx=Pin(LIDAR_RX), rxbuf=2048)
+            self.seq = 0
+            self.bytes_in = 0
+            self.lines_out = 0
+            self.buf = b""
+            self.u.write(LIDAR_CMD_SCAN)        # the motor stays still until this arrives (manual s4, s5)
+
+        def pump(self):
+            """Returns up to LIDAR_MAX_PER_CYCLE lines to print. Bounded so the TF-Lunas keep their turn."""
+            n = self.u.any()
+            if n:
+                c = self.u.read(n)
+                if c:
+                    self.bytes_in += len(c)
+                    self.buf += c
+            out = []
+            while len(self.buf) >= LIDAR_CHUNK and len(out) < LIDAR_MAX_PER_CYCLE:
+                chunk, self.buf = self.buf[:LIDAR_CHUNK], self.buf[LIDAR_CHUNK:]
+                self.seq = (self.seq + 1) % 1000000
+                out.append(line("LID,%d,%s" % (self.seq, b2a_base64(chunk).decode().strip())))
+                self.lines_out += 1
+            if len(self.buf) > 4096:            # the PC stopped keeping up: drop, never grow without limit
+                self.buf = b""
+            return out
+
+        def stop(self):
+            try:
+                self.u.write(LIDAR_CMD_STOP)
+            except Exception:
+                pass
+
     class TFLunaI2C:
         ADDR = 0x10
 
@@ -1049,19 +1157,30 @@ def main():
         tft = None
     sources = {}
     for sid, iface, make in ((1, "UART0", lambda: HwUart(0, 16, 17)),
-                             (2, "UART1", lambda: HwUart(1, 8, 9)),
+                             (2, "PIO0", lambda: PioUart(9)),
                              (3, "I2C0", lambda: TFLunaI2C(4, 5))):
         try:
             sources[sid] = make()
         except Exception as e:           # one bad interface must not stop the other sensors
             print(line("ERR,init,%d,%s" % (sid, str(e).replace(",", ";"))))
+    # BUILT AFTER THE DISPLAY, on purpose, like everything else that claims a pin: SPI(1, ...) must come
+    # first (see the Tft comment above). A LiDAR that cannot be opened is reported and then ignored - the
+    # TF-Lunas are the safety-critical sensors and must survive it.
+    lidar = None
+    if LIDAR_ENABLED:
+        try:
+            lidar = LidarRelay()
+        except Exception as e:
+            print(line("ERR,lidar,0,%s" % str(e).replace(",", ";")))
     parsers = {s[0]: TFLunaParser() for s in SENSORS}
     # Median of the last MEDIAN_N valid frames per sensor. The Pico shows and judges this; the $TFL line
     # still carries the RAW reading, because a calibration must be built from raw data.
     rings = {s[0]: MedianRing() for s in SENSORS}
     cal = {s[0]: [] for s in SENSORS}      # (raw_cm, reference_cm) pairs the app pushed with $CAL
 
-    leds = {"L": Pin(18, Pin.OUT), "R": Pin(19, Pin.OUT), "S": Pin(20, Pin.OUT)}
+    # No "S" entry any more: GP20 is UART1's TX for the LiDAR and cannot also be an output. See the
+    # LIDAR_ENABLED block above. The overall level still reaches the display's STATUS page and the app.
+    leds = {"L": Pin(18, Pin.OUT), "R": Pin(19, Pin.OUT)}
     # There is no buzzer any more. GP15 was a PWM piezo pin in firmware 2.x; the researcher confirmed on
     # 2026-11-29 that nothing is soldered to it, and the display backlight needs it. Audible warnings come
     # from the PC app.
@@ -1152,6 +1271,12 @@ def main():
                         parsers[sid].feed(data, now)
             except Exception:
                 pass
+        if lidar is not None:
+            try:
+                for lid_line in lidar.pump():
+                    print(lid_line)
+            except Exception:
+                pass                      # the scan is never worth losing a TF-Luna reading over
         for s_ in SENSORS:                # warning levels from the Pico's own sensors
             sid_ = s_[0]
             cm, _amp, st = parsers[sid_].reading(now, time.ticks_diff)
@@ -1173,7 +1298,6 @@ def main():
         overall = max(levels.values())
         leds["L"].value(led_on(levels[POS_ID["L"]], now))     # by side, not by peripheral id
         leds["R"].value(led_on(levels[POS_ID["R"]], now))
-        leds["S"].value(led_on(overall, now))         # status LED also covers the rear sensor
 
         # ---- app input: drained every cycle so it can never fill the USB receive buffer ----
         if stdin_poll is not None:

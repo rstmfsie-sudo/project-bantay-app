@@ -54,6 +54,22 @@ Only then report the change as done.
   thread with `PermissionError(13)` every two seconds. Reset to `"auto"` on 2026-12-13
   (`config.json.bak-2026-12-13`), and `LidarDriver.pick_port` now **refuses** a configured port whose
   VID is the Pico's `0x2E8A` instead of opening it. `rf_port: "COM5"` is correct and stays.
+  **THE LIDAR NOW WORKS ON THE PICO, measured 2026-12-13.** `lidar_capture.py` read 39311 bytes in 3 s:
+  13104 B/s, 329 packets, **zero bad checksums**. 110 packets/s x 40 samples / 6 Hz = **731 points per
+  revolution**, which is T-mini Plus spec, so 13104 B/s is CORRECT - the `~1.1 KB per 50 ms` figure in
+  docs/HARDWARE.md is for 12 Hz, and any claim that 13 kB/s is "thin" is withdrawn.
+  What it took, in order: yellow on GP20 and green on GP21 (both proven; the motor spun from `A5 60` on
+  GP20, twice), and **5 V that can hold 300-400 mA**. The 12 V router adapter into the HW-131 cooked its
+  AMS1117 - `(12 - 5) V x 0.4 A = 2.8 W` - and the stream died after ~700 ms every time. Pico **pin 40
+  (VBUS)** fixed it. A 9 V battery cannot do this either: ~1.7 ohm internal resistance, so ~1 V sag at
+  0.6 A, the same 2.4 W of regulator heat, and 20-30 minutes of runtime.
+  **THE THREE TF-LUNAS RUN OFF THE HW-131 5 V RAIL.** When the 12 V adapter came out, all three went
+  silent at once - that is what sent the GP9 investigation down a dead end, and the PIO receiver was
+  never at fault. Their rail must be powered independently of the LiDAR's.
+  **The status LED on GP20 is gone from firmware 3.2.** `Pin(20, Pin.OUT)` and UART1 TX cannot share a
+  pin. The LED soldered there now flickers when a command goes out; that is cosmetic. GP18/GP19 and both
+  22 mm lamps are unaffected. **GP8 is now free**, so SPI1's old GP8 hazard is gone and only GP12 (RESET)
+  remains.
 - Mounting rotation: `angle_offset_deg = 90` makes the sensor's front point up on screen (user-confirmed fix).
 
 - A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware from `firmware/pico_rangefinders/main.py`.
@@ -156,6 +172,19 @@ Only then report the change as done.
   GP8/9, which proves the SPI1-before-UART1 order does not steal it. `lcd_verified` is True because of that
   run. Still NOT verified: the on-screen distances tracking the sensors, the radar page with live data, and
   the panel current and 3.3 V headroom, which are **unmeasured**.
+- **Pico firmware 3.2 (2026-12-13) adds the YDLIDAR and moves the RIGHT TF-Luna to PIO.** UART1 goes to
+  the LiDAR on GP20/GP21, that peripheral's only legal mapping, so the right sensor reads through a PIO
+  software UART. **ITS PIN DID NOT CHANGE: still GP9.** PIO was measured before any firmware was touched:
+  9045 bytes in 10 s, 1005 good frames, 100/s, zero bad checksums, and 9045 / 9 = 1005 exactly, so not
+  one byte was dropped. The scan reaches the PC as `$LID,<seq>,<base64>` lines on the Pico's existing USB
+  link - base64 because that channel is newline-delimited ASCII and a raw `0x0A` inside a packet would
+  split a frame. A relay benchmark moved all 39301 bytes using 22% of the time.
+  **The Pico never parses the scan**; `backend/ydlidar.py` validates every checksum and splits
+  revolutions, so there is one parser in the project and a test asserts the firmware holds no second one.
+  `lidar_via_pico` is **False by default**, and a relayed scan is dropped before the pipeline unless it is
+  on, so nothing in the app changes until the researcher asks for it.
+  **NOBODY HAS RUN 3.2 ON THE PANEL OR SEEN THE APP RECEIVE A $LID LINE.** 3.1 is archived as
+  `firmware/pico_backup/main_v3.1_2026-12-13.py`.
 - **The rear sensor no longer drives the side lamps.** `ind_rear_mode` defaults to `"off"` and `"off"` now
   means off at every level including CRITICAL, reversing a 1.2 rule. On the bench a rear reading at 0.45 m
   lit the LEFT lamp while the left side was clear at 2.80 m, which read as the sides being swapped. The rear

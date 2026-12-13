@@ -38,8 +38,12 @@ def test_firmware_sensor_map_matches_reported_wiring():
     # LEFT sensor and UART1/GP9 the RIGHT one. It reverses a 2026-11-28 test that had watched one output
     # only. NO PIN CHANGED, only the side bound to each id. The firmware table and backend/rangefinders.py
     # must agree, or parse_line rejects every reading as an id/position mismatch.
+    # Firmware 3.2 (2026-12-13) moved the RIGHT sensor from UART1 to a PIO software UART. ITS PIN DID NOT
+    # CHANGE: still GP9. UART1 went to the YDLIDAR on GP20/GP21, which is that peripheral's only legal
+    # mapping, and the RP2040 has just two hardware UARTs. PIO was measured first: 9045 bytes in 10 s,
+    # 1005 frames, 100/s, zero bad checksums, and 9045 / 9 = 1005 exactly, so nothing was dropped.
     assert fw.SENSORS == ((1, "TF-Luna Left", "L", "UART0", "GP17"),
-                          (2, "TF-Luna Right", "R", "UART1", "GP9"),
+                          (2, "TF-Luna Right", "R", "PIO0", "GP9"),
                           (3, "TF-Luna Rear", "B", "I2C0", "GP4/GP5"))
     from backend.rangefinders import SENSORS as APP_SENSORS
     assert {i: (n, p) for i, n, p, _if, _pins in fw.SENSORS} == APP_SENSORS

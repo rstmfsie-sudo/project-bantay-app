@@ -13,6 +13,7 @@ behaviour is already fixed: base64 in an ordinary checksummed line, the SAME par
 driver, and nothing reaching the app until the Engine sets on_scan.
 """
 import base64
+import re
 
 import pytest
 
@@ -116,3 +117,62 @@ def test_a_raising_consumer_cannot_kill_the_link_that_feeds_the_tf_lunas(link):
     link.on_scan = boom
     assert link.handle_line(lid_line(MANUAL_PACKET))      # still accepted
     assert link.handle_line(fw.line("TFL,1,100,1,L,120,900,OK"))
+
+
+# ------------------------------------------------------- the firmware side of the relay
+FW_PATH = (pathlib.Path(__file__).resolve().parents[1]
+           / "firmware" / "pico_rangefinders" / "main.py")
+FW_SRC = FW_PATH.read_text(encoding="utf-8")
+# Comments and docstrings describe the pins at length, so a search for real code has to exclude them or
+# every assertion below would pass on prose alone.
+FW_CODE = re.sub(r'"""[\s\S]*?"""', "", re.sub(r"^\s*#.*$", "", FW_SRC, flags=re.M))
+
+
+def test_the_firmware_declares_the_only_legal_uart1_mapping():
+    """GP20 is UART1's TX-only pin and GP21 its RX-only pin. Swapping them raises ValueError."""
+    assert (fw.LIDAR_TX, fw.LIDAR_RX, fw.LIDAR_BAUD) == (20, 21, 230400)
+
+
+def test_the_firmware_version_records_the_lidar_change():
+    assert fw.FW_VERSION == "3.2"
+
+
+def test_the_right_sensor_moved_to_pio_but_kept_its_pin():
+    """UART1 went to the LiDAR. The sensor's peripheral changed; its solder joint did not."""
+    by_id = {i: (iface, pins) for i, _n, _p, iface, pins in fw.SENSORS}
+    assert by_id[2] == ("PIO0", "GP9")
+    assert by_id[1] == ("UART0", "GP17") and by_id[3] == ("I2C0", "GP4/GP5")
+
+
+def test_the_status_led_gave_up_gp20_to_the_lidar():
+    """Pin(20, Pin.OUT) and UART1 TX cannot share a pin. Driving both would fight over it."""
+    assert "Pin(20, Pin.OUT)" not in FW_CODE
+    assert 'leds = {"L": Pin(18, Pin.OUT), "R": Pin(19, Pin.OUT)}' in FW_CODE
+    assert 'leds["S"]' not in FW_CODE
+
+
+def test_the_pico_never_parses_the_scan_itself():
+    """One parser in the project: backend/ydlidar.py. The Pico must not second-guess a packet, or two
+    checksum implementations drift apart and the app starts trusting the wrong one."""
+    relay = FW_CODE[FW_CODE.index("class LidarRelay:"):FW_CODE.index("class TFLunaI2C:")]
+    for forbidden in ("0xaa", "0xAA", "checksum", "HEAD_SIZE", "LSN"):
+        assert forbidden not in relay, forbidden
+
+
+def test_the_relay_is_bounded_so_it_cannot_starve_the_sensors():
+    """The TF-Lunas are the safety-critical sensors; a 13 kB/s scan must never crowd them out."""
+    assert fw.LIDAR_MAX_PER_CYCLE == 4 and fw.LIDAR_CHUNK == 192
+    relay = FW_CODE[FW_CODE.index("class LidarRelay:"):FW_CODE.index("class TFLunaI2C:")]
+    assert "len(out) < LIDAR_MAX_PER_CYCLE" in relay
+    assert "self.buf = b\"\"" in relay, "a backlog must be dropped, never grown without limit"
+
+
+def test_a_lidar_that_cannot_be_opened_does_not_stop_the_sensors():
+    body = FW_CODE[FW_CODE.index("def main():"):]
+    block = body[body.index("    lidar = None"):body.index("    parsers = {s[0]")]
+    assert "except Exception" in block and "ERR,lidar" in block
+
+
+def test_base64_of_one_chunk_fits_a_sensible_line():
+    """192 bytes -> 256 base64 characters. Raw binary is impossible here: this channel splits on 0x0A."""
+    assert len(base64.b64encode(b"x" * fw.LIDAR_CHUNK)) == 256

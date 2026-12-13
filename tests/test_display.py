@@ -109,11 +109,19 @@ def test_the_bench_script_creates_spi_before_the_control_pins(bench):
     assert bench.index("SPI(1,") < bench.index("rst = Pin(12")
 
 
-def test_the_firmware_creates_spi_before_the_sensor_uarts(fw):
-    """SPI1 RX can land on GP8, which is UART1 TX for the LEFT TF-Luna. Build the display bus first."""
+def test_the_firmware_creates_spi_before_anything_else_claims_a_pin(fw):
+    """SPI1's default RX pins can be taken from other peripherals, so the display bus is built first.
+
+    GP8 was the original hazard, because it was UART1 TX for the right TF-Luna. Firmware 3.2 moved that
+    sensor to PIO on GP9 and gave UART1 to the YDLIDAR on GP20/GP21, so GP8 is now unused and only the
+    GP12 (RESET) half of the hazard remains. The ordering rule is unchanged and still load-bearing: every
+    later claim on a pin has to come after SPI(1, ...).
+    """
     src = (ROOT / "firmware" / "pico_rangefinders" / "main.py").read_text(encoding="utf-8")
     body = src[src.index("def main():"):]
-    assert body.index("tft = Tft()") < body.index("HwUart(1, 8, 9)")
+    tft_at = body.index("tft = Tft()")
+    for later in ("PioUart(9)", "LidarRelay()", "TFLunaI2C(4, 5)"):
+        assert tft_at < body.index(later), later
 
 
 def test_the_firmware_init_sequence_matches_the_bench_script(fw):
@@ -139,10 +147,17 @@ def test_the_buzzer_is_gone_so_gp15_belongs_to_the_backlight(fw):
 def test_the_sensor_logic_is_untouched_by_the_display_work(fw):
     """The display must not have cost a single byte of the tested measurement path."""
     old = _load(ROOT / "firmware" / "pico_backup" / "main_v2.2_2026-11-29.py", "bantay_fw_v22")
-    # The PINS and interfaces must be identical. The SIDE LABELS deliberately are not: the cover test of
-    # 2026-11-29 moved them, so id 1 (UART0) is now LEFT and id 2 (UART1) is RIGHT.
-    pins = lambda mod: {i: (iface, pn) for i, _n, _p, iface, pn in mod.SENSORS}
-    assert pins(fw) == pins(old), "no sensor pin or peripheral may change"
+    # THE PINS must be identical, and that is the guard that matters: a pin is physical solder.
+    # The SIDE LABELS deliberately differ: the cover test of 2026-11-29 moved them, so id 1 (UART0) is now
+    # LEFT and id 2 is RIGHT. The PERIPHERAL of id 2 deliberately differs too, since firmware 3.2 moved the
+    # right sensor off UART1 onto PIO so the YDLIDAR could have UART1's GP20/GP21. Still GP9, still the
+    # same solder joint. Anything beyond that one swap is a regression.
+    pin_of = lambda mod: {i: pn for i, _n, _p, _if, pn in mod.SENSORS}
+    iface_of = lambda mod: {i: iface for i, _n, _p, iface, _pn in mod.SENSORS}
+    assert pin_of(fw) == pin_of(old), "no sensor pin may change"
+    moved = {i for i in iface_of(fw) if iface_of(fw)[i] != iface_of(old)[i]}
+    assert moved == {2}, "only the right sensor's peripheral may differ from v2.2"
+    assert (iface_of(old)[2], iface_of(fw)[2]) == ("UART1", "PIO0")
     assert {p for _i, _n, p, _if, _pn in fw.SENSORS} == {"L", "R", "B"}
     assert fw.POS_ID == {"L": 1, "R": 2, "B": 3}
     assert (fw.LAMP_PINS, fw.IND_BLINK_MS) == (old.LAMP_PINS, old.IND_BLINK_MS)

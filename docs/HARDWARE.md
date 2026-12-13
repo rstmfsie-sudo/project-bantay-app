@@ -30,9 +30,55 @@ the motor never turned. Three findings closed it:
    validity floor of 100) and temp 195.0 C, a reading no TF-Luna can produce, and waving a hand at each
    sensor changed nothing. No `AA 55` appeared at any rate.
 
-A PIO software UART was considered, since it is the only way to add a third serial port. At 230400 baud
-and ~22000 bytes/s on a ~190 KB heap it needs `rp2.DMA` into a ring buffer, and it delivers nothing the
-CP2102 adapter does not already give for free. **The direct-USB path above is the supported one.**
+### What actually fixed it (2026-12-13, later the same day)
+
+Findings 1 and 2 above still stand; finding 3 was wrong, and the cause was **power**, not wiring.
+
+- The LiDAR had been fed from the HW-131 regulated down from a **12 V** router adapter. That is
+  `(12 - 5) V x 0.4 A = 2.8 W` in an AMS1117, which overheats and folds back within a second. The scan
+  died after about 700 ms on every attempt, which is exactly what the byte counts showed.
+- Moving the LiDAR's red to Pico **pin 40 (VBUS)** - the laptop's USB 5 V, before any regulator - made
+  it stream properly: **39311 bytes in 3 s, 13104 B/s, 329 packets, ZERO bad checksums.**
+- `110 packets/s x 40 samples / 6 Hz = 731 points per revolution`, which is T-mini Plus spec. **So
+  13104 B/s is the correct rate at 6 Hz.** The `~1.1 KB per 50 ms` figure in the table above is for
+  12 Hz; the earlier claim that 13 kB/s was "thin" is **withdrawn**.
+- Finding 3's garbage bytes were the same starved transmitter, not a wrong pin. Yellow on GP20 and green
+  on GP21 were correct throughout: `A5 60` on GP20 started the motor twice, and `gp21_pull_test.py` read
+  400 of 400 ones under the internal pull-down, which only a driven output does.
+
+**A 9 V battery cannot run this.** About 1.7 ohm of internal resistance gives roughly 1 V of sag at
+0.6 A, the regulator still burns 2.4 W, and a 500 mAh cell derated for a heavy load lasts 20-30 minutes.
+A USB power bank into the module's 5 V input avoids all three, because the regulator then drops nothing.
+
+**The three TF-Lunas take their 5 V from the HW-131 rail.** When the 12 V adapter was pulled, all three
+went silent at once. That is what made the right sensor on GP9 look broken and sent a whole
+investigation into a dead end; the PIO receiver was never at fault. Power their rail independently of
+the LiDAR.
+
+### Firmware 3.2: the LiDAR on the Pico
+
+UART1 is the only peripheral that can reach GP20/GP21, and the RP2040 has two hardware UARTs, so the
+right TF-Luna moved to a **PIO software UART on GP9 - the same pin, a different peripheral**. It was
+measured before any firmware was edited: **9045 bytes in 10 s, 1005 good frames, 100/s, zero bad
+checksums**, and `9045 / 9 = 1005` exactly, so nothing was dropped. No `rp2.DMA` was needed.
+
+The scan reaches the PC as `$LID,<seq>,<base64>` lines on the Pico's existing USB link. Base64 rather
+than raw binary because that channel is newline-delimited ASCII and a `0x0A` inside a packet would split
+a frame; it costs 33% more bytes (13104 -> ~17500 B/s), and a relay benchmark forwarded all 39301 bytes
+using 22% of the available time.
+
+**The Pico never parses the scan.** `backend/ydlidar.py` validates every checksum and splits
+revolutions, so the project has exactly one parser and a test asserts the firmware contains no second
+one. `lidar_via_pico` is False by default and a relayed scan is dropped before the pipeline unless it is
+on, so the app behaves as before until the researcher turns it on.
+
+**The GP20 status LED is gone.** `Pin(20, Pin.OUT)` cannot share a pin with UART1's TX. The LED soldered
+to GP20 now flickers when a command goes out, which is cosmetic; GP18, GP19 and both 22 mm lamps are
+unaffected, and the display's STATUS page still shows the overall level. **GP8 is now unused**, so SPI1's
+old GP8 hazard is gone and only GP12 (RESET) remains.
+
+**NOT VERIFIED: nobody has run 3.2 on the Pico, seen the panel under it, or watched the app receive a
+`$LID` line.** 3.1 is archived as `firmware/pico_backup/main_v3.1_2026-12-13.py`.
 
 Also fixed on 2026-12-13: the installed config held `port: "COM5"`, the Pico, so the LiDAR thread fought
 the rangefinder thread with `PermissionError(13)` every two seconds. It is back to `"auto"`
