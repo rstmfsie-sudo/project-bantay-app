@@ -201,6 +201,40 @@ LIDAR_MAX_PER_CYCLE = 4         # lines per main-loop pass, so the relay can nev
 # PIO instead. ITS PIN DID NOT CHANGE: still GP9. Measured 2026-12-13: 9045 bytes in 10 s, 1005 good
 # frames, 100/s, ZERO bad checksums. 9045 / 9 = 1005 exactly, so not one byte was dropped.
 PIO_SM_ID = 0
+
+# THE PIO PROGRAM MUST LIVE AT MODULE LEVEL. Defining it inside main() raised, on the real board:
+#   File "main.py", line 1052, in _pio_uart_rx
+#   NameError: local variable referenced before assignment
+# `pin`, `pins` and `x` are assembler keywords that rp2.asm_pio resolves itself, but main() has a local
+# named `pin` (the lamp loop), so Python compiled the nested function's `pin` as a closure over that
+# variable, which is unassigned when the decorator runs. At module level there is no such capture. The
+# bench script firmware/bench/pio_tfluna_rx.py had it at module level, which is why it worked there.
+#
+# rp2 is imported here rather than inside main() for the same reason - the decorator runs at import. The
+# try/except keeps the module importable on a PC, where the unit tests exercise the pure logic.
+try:
+    import rp2 as _rp2
+except ImportError:                 # CPython: no PIO, and none of the tests need it
+    _rp2 = None
+
+if _rp2 is not None:
+    # The standard 8N1 receiver from the MicroPython rp2 examples: wait for the start bit, sample 8 bits
+    # at 8 cycles each, then check the stop bit. freq = 8 * baud. in_shiftdir SHIFT_RIGHT leaves the byte
+    # in the top 8 bits of the ISR, hence the `>> 24` in PioUart.read_all.
+    @_rp2.asm_pio(in_shiftdir=_rp2.PIO.SHIFT_RIGHT, fifo_join=_rp2.PIO.JOIN_RX)
+    def _pio_uart_rx():
+        label("start")
+        wait(0, pin, 0)
+        set(x, 7)               [10]
+        label("bitloop")
+        in_(pins, 1)
+        jmp(x_dec, "bitloop")    [6]
+        jmp(pin, "good_stop")
+        irq(block, 4)                       # framing error: flag it and resynchronise
+        wait(1, pin, 0)
+        jmp("start")
+        label("good_stop")
+        push(block)
 LAMP_PINS = (("left_red", 0), ("left_yellow", 1), ("left_green", 2),
              ("right_red", 3), ("right_yellow", 6), ("right_green", 7))
 IND_BLINK_MS = {1: 500, 2: 0, 3: 100}       # yellow blinks, red steady, critical red rapid (0 = steady)
@@ -911,7 +945,6 @@ def main():
     import gc
     import sys
     import time
-    import rp2                                   # the right TF-Luna's software UART, firmware 3.2
     from binascii import b2a_base64              # $LID payloads; see LidarRelay for why not raw binary
     from machine import I2C, Pin, SPI, UART
 
@@ -1043,24 +1076,6 @@ def main():
             n = self.u.any()
             return self.u.read(n) if n else b""
 
-    # The standard 8N1 receiver from the MicroPython rp2 examples: wait for the start bit, sample 8 bits
-    # at 8 cycles each, then check the stop bit. freq = 8 * baud. in_shiftdir SHIFT_RIGHT leaves the byte
-    # in the top 8 bits of the ISR, hence the `>> 24` in read_all.
-    @rp2.asm_pio(in_shiftdir=rp2.PIO.SHIFT_RIGHT, fifo_join=rp2.PIO.JOIN_RX)
-    def _pio_uart_rx():
-        label("start")
-        wait(0, pin, 0)
-        set(x, 7)               [10]
-        label("bitloop")
-        in_(pins, 1)
-        jmp(x_dec, "bitloop")    [6]
-        jmp(pin, "good_stop")
-        irq(block, 4)                       # framing error: flag it and resynchronise
-        wait(1, pin, 0)
-        jmp("start")
-        label("good_stop")
-        push(block)
-
     class PioUart:
         """Receive-only software UART. The right TF-Luna only ever streams, so nothing is transmitted.
 
@@ -1071,7 +1086,7 @@ def main():
 
         def __init__(self, rx, baud=115200, sm_id=PIO_SM_ID):
             p = Pin(rx, Pin.IN, Pin.PULL_UP)
-            self.sm = rp2.StateMachine(sm_id, _pio_uart_rx, freq=8 * baud, in_base=p, jmp_pin=p)
+            self.sm = _rp2.StateMachine(sm_id, _pio_uart_rx, freq=8 * baud, in_base=p, jmp_pin=p)
             self.sm.active(1)
 
         def read_all(self):

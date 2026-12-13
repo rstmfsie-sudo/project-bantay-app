@@ -176,3 +176,24 @@ def test_a_lidar_that_cannot_be_opened_does_not_stop_the_sensors():
 def test_base64_of_one_chunk_fits_a_sensible_line():
     """192 bytes -> 256 base64 characters. Raw binary is impossible here: this channel splits on 0x0A."""
     assert len(base64.b64encode(b"x" * fw.LIDAR_CHUNK)) == 256
+
+
+def test_the_pio_program_is_defined_at_module_level():
+    """Caught on the real board, not by reasoning:
+
+        File "main.py", line 1052, in _pio_uart_rx
+        NameError: local variable referenced before assignment
+
+    `pin`, `pins` and `x` are assembler keywords that rp2.asm_pio resolves itself. main() has a local
+    named `pin` (the lamp loop), so a nested PIO function captures THAT variable, which is unassigned
+    when the decorator runs. Keep the program out of any function that shadows an assembler keyword.
+    """
+    body = FW_CODE[FW_CODE.index("def main():"):]
+    assert "def _pio_uart_rx" not in body, "the PIO program must not live inside main()"
+    assert "def _pio_uart_rx" in FW_CODE[:FW_CODE.index("def main():")]
+
+
+def test_the_module_still_imports_without_rp2():
+    """The unit tests run on CPython, which has no rp2. The guard must keep the pure logic reachable."""
+    assert fw._rp2 is None
+    assert "except ImportError" in FW_CODE
