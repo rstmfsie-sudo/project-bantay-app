@@ -5,6 +5,20 @@ Pico -> PC (ASCII lines, XOR checksum of the text between '$' and '*'):
     $TFL,<seq>,<ms>,<id>,<pos>,<dist_cm>,<amp>,<status>*HH    per sensor, ~20 Hz
     $DIAG,<seq>,<ms>,<id>,<frames_ok>,<frames_bad>,<bytes>*HH   per sensor, 1 Hz
     $BOOT,<fw>,<id>:<pos>:<iface>:<pins>|...*HH                 at start, every 10 s
+    $LID,<seq>,<base64 of one YDLIDAR packet>*HH                when the LiDAR is wired to the Pico
+
+THE LIDAR OVER THIS LINK. The supported architecture puts the YDLIDAR on its own USB adapter (see
+docs/HARDWARE.md). On 2026-12-13 it was instead wired to the Pico at GP20/GP21 and proven to work there:
+39311 bytes in 3 s, 329 packets, ZERO bad checksums, 13104 B/s, which is 731 points per revolution at
+6 Hz and exactly T-mini Plus spec. A relay benchmark moved all 39301 bytes over USB CDC using 22% of the
+time, so the Pico has the throughput to forward it.
+
+The scan is carried as base64 inside an ordinary checksummed line, NOT as raw binary, because this
+channel is newline-delimited ASCII and a raw 0x0A inside a packet would split a frame in two. Base64
+costs 33% more bytes (13104 -> ~17500 B/s), which the measured headroom covers.
+
+Nothing here changes unless `lidar_via_pico` is turned on AND the firmware sends $LID lines. The
+firmware does not send them yet, so by default this code never runs.
 PC -> Pico: only `$TEST,<channel>,<0|1>` for the indicator self-test, and only to firmware 2.2 or later.
 Older firmware never reads its input, so writing to it would fill the USB buffer and block both sides; see
 send_command, which refuses anything earlier.
@@ -19,6 +33,8 @@ measurement is NOT a measured clear road: vehicle.monitor reports valid=False fo
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import threading
 import time
@@ -129,6 +145,16 @@ def parse_line(line: str) -> dict | None:
                     "errors": int(f[4]), "error": f[5]}
         if f[0] == "BOOT" and len(f) == 3:
             return {"type": "BOOT", "fw": f[1], "sensors": f[2]}
+        if f[0] == "LID" and len(f) == 3:
+            # One YDLIDAR packet, base64-encoded. binascii raises on bad padding or bad characters, and a
+            # corrupt payload must be dropped like any other malformed line rather than reaching the parser.
+            try:
+                data = base64.b64decode(f[2], validate=True)
+            except (binascii.Error, ValueError):
+                return None
+            if not data:
+                return None
+            return {"type": "LID", "seq": int(f[1]), "data": data}
         if f[0] == "ERR":
             return {"type": "ERR", "text": ",".join(f[1:])}
     except (ValueError, IndexError):
@@ -220,6 +246,12 @@ class LinkStatus:
     # push arrived, rather than an assumption that it did.
     calibration_applied: dict = field(default_factory=dict)
     sent: dict = field(default_factory=dict)   # {kind: (count, last_t)} of what the app wrote to the Pico
+    # $LID relay counters. All zero unless the LiDAR is wired to the Pico AND the firmware forwards it.
+    lidar_lines: int = 0               # $LID lines accepted off the wire
+    lidar_packets_ok: int = 0          # packets whose YDLIDAR checksum verified
+    lidar_packets_bad: int = 0         # packets the YDLIDAR parser rejected
+    lidar_scans: int = 0               # complete revolutions handed on
+    lidar_last_t: float | None = None  # host time of the last accepted $LID line
 
 
 class RangefinderLink(threading.Thread):
@@ -237,6 +269,12 @@ class RangefinderLink(threading.Thread):
         self.lock = threading.Lock()
         # {pos: correction record from the calibration store}; the Engine keeps this up to date.
         self.corrections: dict[str, dict] = {}
+        # Set by the Engine to receive complete revolutions relayed through the Pico as $LID lines. While
+        # it is None the LiDAR branch still counts packets but hands nothing on, so turning the relay on
+        # cannot change what the app displays until the Engine opts in.
+        self.on_scan = None
+        self._lidar_parser = None       # built on the first $LID line, so the import costs nothing otherwise
+        self._lidar_assembler = None
 
     # ------------------------------------------------------------------ public
     def stop(self):
@@ -427,7 +465,37 @@ class RangefinderLink(threading.Thread):
             elif msg["type"] == "ERR":
                 st.errors = (st.errors + [msg["text"]])[-5:]
                 log.warning("Pico reported: %s", msg["text"])
+            elif msg["type"] == "LID":
+                self._feed_lidar(msg["data"], now)
         return True
+
+    def _feed_lidar(self, data: bytes, now: float):
+        """Push relayed YDLIDAR bytes through the SAME parser the direct-USB driver uses.
+
+        backend/ydlidar.py already validates checksums, resynchronises after corruption and splits
+        revolutions on the zero packet. Reusing it means the relay cannot drift from the direct path, and
+        a scan arriving this way is assembled by identical code.
+        """
+        if self._lidar_parser is None:
+            from .ydlidar import PacketParser, ScanAssembler
+            self._lidar_parser, self._lidar_assembler = PacketParser(), ScanAssembler()
+        st = self.status
+        st.lidar_lines += 1
+        st.lidar_last_t = now
+        before_ok, before_bad = self._lidar_parser.ok, self._lidar_parser.bad
+        packets = self._lidar_parser.feed(data)
+        st.lidar_packets_ok += self._lidar_parser.ok - before_ok
+        st.lidar_packets_bad += self._lidar_parser.bad - before_bad
+        for pkt in packets:
+            scan = self._lidar_assembler.push(pkt)
+            if scan is None:
+                continue
+            st.lidar_scans += 1
+            if self.on_scan is not None:
+                try:
+                    self.on_scan(scan)
+                except Exception:       # a consumer must never kill the link that feeds the TF-Lunas
+                    log.exception("on_scan raised on a relayed LiDAR scan")
 
     @staticmethod
     def find_port(cfg_port: str) -> str | None:

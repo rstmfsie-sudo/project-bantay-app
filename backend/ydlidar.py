@@ -282,8 +282,12 @@ class LidarDriver(threading.Thread):
                 port = None                     # chosen port is not plugged in: a normal state, not an error
             if not port:
                 st.state, st.port = "disconnected", None
-                if any(p.device == cfg["port"] and p.vid == LidarDriver.PICO_VID
-                       for p in list_ports.comports()):
+                if cfg.get("lidar_via_pico"):
+                    # Not an error: the scan is arriving through the rangefinder link as $LID lines.
+                    st.message = ("LiDAR is wired to the Pico (GP20/GP21) and relayed over its USB link, "
+                                  "so no LiDAR serial port is expected here.")
+                elif any(p.device == cfg["port"] and p.vid == LidarDriver.PICO_VID
+                         for p in list_ports.comports()):
                     # Saying "not plugged in" about a port that is present would be a lie.
                     st.message = (f"Configured port {cfg['port']} is the Pico, which carries the "
                                   "rangefinders, not the LiDAR. Set the port to auto in Hardware.")

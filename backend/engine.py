@@ -81,6 +81,9 @@ class Engine:
         self.sim = SimulationThread(self)
         self.driver = LidarDriver(self.cfg.get, self.on_scan)
         self.rf = RangefinderLink(self.cfg.get)
+        # A scan relayed through the Pico joins the pipeline at the same point as one read from the
+        # LiDAR's own serial port, so everything downstream treats the two identically.
+        self.rf.on_scan = self._on_relayed_scan
         # display feed bookkeeping: when each kind of line was last written to the Pico
         self._lcd_state_t, self._lcd_radar_t, self._lcd_page_sent = 0.0, 0.0, None
         self._cal_pushed = None            # the correction fingerprint last sent to the Pico
@@ -105,6 +108,16 @@ class Engine:
         self.sim.start()
 
     # ------------------------------------------------------------ acquisition side
+    def _on_relayed_scan(self, scan: Scan):
+        """A revolution that arrived inside the Pico's $LID lines. Dropped unless the setting is on, so
+        firmware that starts relaying cannot change the live view until the researcher asks for it."""
+        try:
+            if not self.cfg.get().get("lidar_via_pico"):
+                return
+        except Exception:               # a settings read must never break acquisition
+            return
+        self.on_scan(scan)
+
     def on_scan(self, scan: Scan):
         try:
             self.q.put_nowait(scan)

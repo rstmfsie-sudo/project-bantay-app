@@ -22,6 +22,11 @@ DEFAULTS = {
     "lidar_enabled": True,        # Hardware tab Connect/Disconnect: False releases the serial port
     "port": "auto",
     "baud": 230400,                # T-mini Plus manual / SDK Dataset.md
+    # False: the LiDAR is on its own USB adapter, which is the supported architecture (docs/HARDWARE.md).
+    # True: it is wired to the Pico at GP20/GP21 and relayed as $LID lines. Proven on the wire 2026-12-13
+    # (329 packets, zero bad checksums, 13104 B/s) but the FIRMWARE DOES NOT SEND $LID YET, so turning
+    # this on by itself shows nothing. It also costs the right TF-Luna its hardware UART.
+    "lidar_via_pico": False,
     "replay_file": "",
     "record": False,               # save every raw revolution to data/recordings/*.jsonl
     # geometry: the sensor reports clockwise angles; set mounting yaw so 0 deg points where you want
