@@ -11,6 +11,34 @@ This was chosen with the researcher on 2026-11-26 because it is the simplest rel
 cannot act as a USB host, and a UART → Pico → USB-CDC bridge adds a failure point at 230400 baud.
 The original proposal's firmware (Pico W + Arduino Nano, Wi-Fi UDP telemetry) is **not modified**.
 
+### The Pico detour, and why it was abandoned (2026-12-12 to 2026-12-13)
+
+The LiDAR's data pair was moved onto the Pico at GP20 (yellow, the LiDAR's RX) and GP21 (green, its TX),
+with 5 V taken from an HW-131 supply and black bonded to Pico GND pin 38. It never produced a scan, and
+the motor never turned. Three findings closed it:
+
+1. **GP20/GP21 are UART1's alternate mapping**, the same peripheral as the RIGHT TF-Luna on GP8/GP9.
+   Only one of the two can hold it, so the LiDAR could only ever have worked by killing a rangefinder.
+2. **The pin directions are fixed in silicon.** For UART1, GP20 is TX-only and GP21 is RX-only;
+   `UART(1, tx=Pin(21))` raises `ValueError: bad TX pin`. Yellow and green cannot be swapped in
+   software, only by moving the jumpers.
+3. **GP21 never carried the LiDAR.** `firmware/bench/lidar_baud_scan.py` swept 115200/128000/153600/
+   230400. Only 115200 gave a clean repeat, period 9: `59 59 00 00 23 00 18 0E FB`. That is a TF-Luna
+   frame, and its checksum verifies (`0x59+0x59+0x00+0x00+0x23+0x00+0x18+0x0E = 0xFB`). 911 B/s over
+   9 bytes is 101 frames/s, the TF-Luna's default 100 Hz. The other three rates were the same stream
+   sampled at the wrong clock. A 20 s decode run was frozen solid at `dist 0`, `amp 35` (below the
+   validity floor of 100) and temp 195.0 C, a reading no TF-Luna can produce, and waving a hand at each
+   sensor changed nothing. No `AA 55` appeared at any rate.
+
+A PIO software UART was considered, since it is the only way to add a third serial port. At 230400 baud
+and ~22000 bytes/s on a ~190 KB heap it needs `rp2.DMA` into a ring buffer, and it delivers nothing the
+CP2102 adapter does not already give for free. **The direct-USB path above is the supported one.**
+
+Also fixed on 2026-12-13: the installed config held `port: "COM5"`, the Pico, so the LiDAR thread fought
+the rangefinder thread with `PermissionError(13)` every two seconds. It is back to `"auto"`
+(`config.json.bak-2026-12-13`), and `LidarDriver.pick_port` now refuses any configured port whose USB
+VID is the Pico's `0x2E8A` rather than opening it. `rf_port: "COM5"` is correct and unchanged.
+
 ## Protocol: verified sources
 
 | Item | Value | Source |

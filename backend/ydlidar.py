@@ -239,14 +239,23 @@ class LidarDriver(threading.Thread):
             ser.write(cmd(c))
             self._read_response(ser, 0.5)
 
+    PICO_VID = 0x2E8A
+
     @staticmethod
     def pick_port(cfg_port: str) -> str | None:
         from serial.tools import list_ports
+        ports = list_ports.comports()
         if cfg_port and cfg_port != "auto":
+            # A configured port that belongs to the Pico is refused, not opened. The Pico's port is
+            # owned by the rangefinder thread; opening it here produced PermissionError(13) every two
+            # seconds and starved the three TF-Lunas. The installed 1.2 config really did hold
+            # port="COM5" (2026-12-13), so this is a real state, not a hypothetical one.
+            if any(p.device == cfg_port and p.vid == LidarDriver.PICO_VID for p in ports):
+                return None
             return cfg_port
         # Pico (VID 0x2E8A) is never the lidar in the direct-USB architecture.
-        ports = [p for p in list_ports.comports() if p.vid is not None and p.vid != 0x2E8A]
-        return ports[0].device if len(ports) == 1 else None
+        free = [p for p in ports if p.vid is not None and p.vid != LidarDriver.PICO_VID]
+        return free[0].device if len(free) == 1 else None
 
     # -------------------------------------------------------------- main loop
     def run(self):
@@ -273,7 +282,13 @@ class LidarDriver(threading.Thread):
                 port = None                     # chosen port is not plugged in: a normal state, not an error
             if not port:
                 st.state, st.port = "disconnected", None
-                st.message = "LiDAR not plugged in. Everything else still works; it reconnects by itself."
+                if any(p.device == cfg["port"] and p.vid == LidarDriver.PICO_VID
+                       for p in list_ports.comports()):
+                    # Saying "not plugged in" about a port that is present would be a lie.
+                    st.message = (f"Configured port {cfg['port']} is the Pico, which carries the "
+                                  "rangefinders, not the LiDAR. Set the port to auto in Hardware.")
+                else:
+                    st.message = "LiDAR not plugged in. Everything else still works; it reconnects by itself."
                 self._restart.wait(2.0)
                 self._restart.clear()
                 continue

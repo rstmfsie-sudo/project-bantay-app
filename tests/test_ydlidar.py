@@ -4,7 +4,7 @@ import struct
 
 import numpy as np
 
-from backend.ydlidar import PacketParser, ScanAssembler, checksum, decode_packet
+from backend.ydlidar import LidarDriver, PacketParser, ScanAssembler, checksum, decode_packet
 
 MANUAL_PACKET = bytes.fromhex(
     "AA 55 20 13 95 A9 63 00 5A E8 01 08 B9 01 AC B8 01 F8 B6 01 88 B5 01 58 AE 01 C0 AB 01 04"
@@ -50,3 +50,45 @@ def test_assembler_splits_on_zero_packet():
     assert asm.push(decode_packet(MANUAL_PACKET)) is None
     scan = asm.push(zp)
     assert scan is not None and len(scan.angles) == 20 and scan.freq_hz == 6.0
+
+
+# ---------------------------------------------------------------- port choice
+class _FakePort:
+    def __init__(self, device, vid):
+        self.device, self.vid = device, vid
+
+
+def _patch_comports(monkeypatch, ports):
+    from serial.tools import list_ports
+    monkeypatch.setattr(list_ports, "comports", lambda: ports)
+
+
+def test_auto_skips_the_pico(monkeypatch):
+    """The Pico carries the three TF-Lunas, never the LiDAR."""
+    _patch_comports(monkeypatch, [_FakePort("COM5", LidarDriver.PICO_VID),
+                                  _FakePort("COM6", 0x10C4)])
+    assert LidarDriver.pick_port("auto") == "COM6"
+
+
+def test_a_configured_pico_port_is_refused(monkeypatch):
+    """The installed 1.2 config held port="COM5", the Pico. Opening it raised PermissionError(13)
+    every two seconds and starved the rangefinder thread, so it is refused outright."""
+    _patch_comports(monkeypatch, [_FakePort("COM5", LidarDriver.PICO_VID)])
+    assert LidarDriver.pick_port("COM5") is None
+
+
+def test_a_configured_non_pico_port_is_still_honoured(monkeypatch):
+    _patch_comports(monkeypatch, [_FakePort("COM5", LidarDriver.PICO_VID),
+                                  _FakePort("COM6", 0x10C4)])
+    assert LidarDriver.pick_port("COM6") == "COM6"
+
+
+def test_a_configured_port_that_is_absent_is_left_to_the_run_loop(monkeypatch):
+    """Not plugged in yet is a normal state, not a Pico clash: pick_port must not swallow it."""
+    _patch_comports(monkeypatch, [_FakePort("COM5", LidarDriver.PICO_VID)])
+    assert LidarDriver.pick_port("COM9") == "COM9"
+
+
+def test_auto_refuses_to_guess_between_two_candidates(monkeypatch):
+    _patch_comports(monkeypatch, [_FakePort("COM6", 0x10C4), _FakePort("COM7", 0x0403)])
+    assert LidarDriver.pick_port("auto") is None

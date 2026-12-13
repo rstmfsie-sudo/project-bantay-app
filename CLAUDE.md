@@ -32,9 +32,28 @@ Only then report the change as done.
   CP2102 adapter, so the app is unchanged - `port` is `"auto"` and finds it. The firmware has no LiDAR
   code and needs none.
   **Yellow is on GP20 and green on GP21, and nothing in the firmware drives or reads them.** GP20 is the
-  status LED, configured `Pin(20, Pin.OUT)`. If yellow is the LiDAR's TX it is an output too, and two
-  outputs on one pin can damage the RP2040. **Pull yellow and green off GP20/GP21** unless a later
-  decision gives them a purpose; the LiDAR does not need them to work over the CP2102.
+  status LED, configured `Pin(20, Pin.OUT)`. Yellow is the LiDAR's RX, an input, so the earlier warning
+  about two outputs clashing on GP20 was wrong and is withdrawn.
+  **GP20/GP21 CANNOT CARRY THE LIDAR AT ALL, and this is settled.** They are UART1's alternate mapping -
+  the same peripheral as the RIGHT TF-Luna on GP8/GP9 - so only one of the two can ever have it. The
+  directions are fixed in silicon as well: for UART1, GP20 is TX-only and GP21 is RX-only, which is why
+  `UART(1, tx=Pin(21))` raises `ValueError: bad TX pin`. Swapping yellow and green in software is not
+  possible; only the jumpers can move.
+  **What GP21 actually carries (measured 2026-12-13).** `firmware/bench/lidar_baud_scan.py` swept four
+  rates. At 115200 the bytes repeated with period 9: `59 59 00 00 23 00 18 0E FB`. That is a TF-Luna
+  frame, not a YDLIDAR one (`AA 55`, 230400, ~22000 B/s), and its checksum verifies
+  (`0x59+0x59+0x00+0x00+0x23+0x00+0x18+0x0E = 0xFB`). 911 B/s over 9 bytes is 101 frames/s, the TF-Luna's
+  default 100 Hz. A 20 s decode run was **completely frozen** - `dist 0`, `amp 35` (below the validity
+  floor of 100), temp 195.0 C, which no TF-Luna can read - and waving a hand at the sensors changed
+  nothing. So GP21 is fed by something TF-Luna-shaped that is not ranging, and the LiDAR's TX has never
+  been on GP21. The earlier 1983 bytes with 0 `AA 55` from `lidar_doctor.py` are the same stream.
+  **The LiDAR's working path is the CP2102 adapter straight to the PC**, which is what `port: "auto"`
+  finds. Moving its data onto the Pico threw that away and bought nothing. Put it back on the CP2102;
+  keep red on the HW-131 and black on Pico GND pin 38 so the grounds stay common.
+  The installed config held `port: "COM5"` - the Pico - so the LiDAR thread fought the rangefinder
+  thread with `PermissionError(13)` every two seconds. Reset to `"auto"` on 2026-12-13
+  (`config.json.bak-2026-12-13`), and `LidarDriver.pick_port` now **refuses** a configured port whose
+  VID is the Pico's `0x2E8A` instead of opening it. `rf_port: "COM5"` is correct and stays.
 - Mounting rotation: `angle_offset_deg = 90` makes the sensor's front point up on screen (user-confirmed fix).
 
 - A Raspberry Pi Pico W (COM5, MicroPython 1.29) holds firmware from `firmware/pico_rangefinders/main.py`.
