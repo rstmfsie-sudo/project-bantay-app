@@ -197,3 +197,23 @@ def test_the_module_still_imports_without_rp2():
     """The unit tests run on CPython, which has no rp2. The guard must keep the pure logic reachable."""
     assert fw._rp2 is None
     assert "except ImportError" in FW_CODE
+
+
+def test_the_pio_framing_error_irq_does_not_block():
+    """Seen on the board 2026-12-13: the right sensor gave one frame after boot, then STALE forever.
+
+    irq(block, 4) waits for something to clear IRQ 4 and nothing in this firmware ever does, so the first
+    framing error deadlocks the state machine permanently. The 10 s bench run met no framing error, which
+    is why it passed. Resynchronising is the `wait(1, pin, 0)` that follows, not the IRQ.
+    """
+    prog = FW_CODE[FW_CODE.index("def _pio_uart_rx"):FW_CODE.index("def main():")]
+    assert "irq(block" not in prog, "a blocking IRQ with no handler stalls the sensor for good"
+    assert "irq(4)" in prog and 'wait(1, pin, 0)' in prog
+
+
+def test_the_scan_command_is_resent_not_sent_once():
+    """The Pico usually boots before the LiDAR's rail is up, so the first A5 60 reaches a dead sensor."""
+    assert fw.LIDAR_RESTART_MS == 2000
+    relay = FW_CODE[FW_CODE.index("class LidarRelay:"):FW_CODE.index("class TFLunaI2C:")]
+    assert "LIDAR_RESTART_MS" in relay and "self._start()" in relay
+    assert relay.count("self._start()") >= 2, "once at construction, and again after silence"

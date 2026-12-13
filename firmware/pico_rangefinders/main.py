@@ -195,6 +195,7 @@ LIDAR_TX, LIDAR_RX, LIDAR_BAUD = 20, 21, 230400
 LIDAR_CMD_SCAN, LIDAR_CMD_STOP = b"\xa5\x60", b"\xa5\x65"
 LIDAR_CHUNK = 192               # bytes relayed per $LID line; base64 of 192 bytes is 256 characters
 LIDAR_MAX_PER_CYCLE = 4         # lines per main-loop pass, so the relay can never starve the TF-Lunas
+LIDAR_RESTART_MS = 2000         # silence this long means A5 60 never landed, or the motor browned out
 
 # ---- the RIGHT TF-Luna moved to a PIO software UART (firmware 3.2) ----
 # UART1 went to the LiDAR and the RP2040 has only two hardware UARTs, so the right sensor reads through
@@ -230,7 +231,12 @@ if _rp2 is not None:
         in_(pins, 1)
         jmp(x_dec, "bitloop")    [6]
         jmp(pin, "good_stop")
-        irq(block, 4)                       # framing error: flag it and resynchronise
+        # NON-BLOCKING, and that matters. The MicroPython example uses irq(block, 4), which waits for
+        # something to clear IRQ 4. Nothing in this firmware ever clears it, so the first framing error
+        # deadlocked the state machine for good: the right sensor delivered one frame after boot and then
+        # went STALE forever (seen on the board 2026-12-13). The bench run met no framing error in 10 s,
+        # so it never showed. The flag is set and ignored; resynchronising is the `wait` below.
+        irq(4)
         wait(1, pin, 0)
         jmp("start")
         label("good_stop")
@@ -1113,16 +1119,33 @@ def main():
             self.bytes_in = 0
             self.lines_out = 0
             self.buf = b""
-            self.u.write(LIDAR_CMD_SCAN)        # the motor stays still until this arrives (manual s4, s5)
+            self.last_rx = time.ticks_ms()
+            self.starts = 0
+            self._start()
+
+        def _start(self):
+            """A5 60. The motor stays still until this arrives (manual s4, s5).
+
+            RESENT, not sent once. The Pico often boots before the LiDAR's 5 V rail is up, and then the
+            first command goes out to a dead sensor and the motor never turns - which is exactly what
+            happened on 2026-12-13. A LiDAR that browns out under motor load needs the same nudge.
+            """
+            self.u.write(LIDAR_CMD_SCAN)
+            self.starts += 1
 
         def pump(self):
             """Returns up to LIDAR_MAX_PER_CYCLE lines to print. Bounded so the TF-Lunas keep their turn."""
+            now_ms = time.ticks_ms()
             n = self.u.any()
             if n:
                 c = self.u.read(n)
                 if c:
                     self.bytes_in += len(c)
                     self.buf += c
+                    self.last_rx = now_ms
+            elif time.ticks_diff(now_ms, self.last_rx) > LIDAR_RESTART_MS:
+                self.last_rx = now_ms
+                self._start()
             out = []
             while len(self.buf) >= LIDAR_CHUNK and len(out) < LIDAR_MAX_PER_CYCLE:
                 chunk, self.buf = self.buf[:LIDAR_CHUNK], self.buf[LIDAR_CHUNK:]
